@@ -188,6 +188,36 @@ var KIWIX_PATHS = ["/content/", "/skin/", "/catalog/", "/raw/",
    is unchanged: /downloads/alpacalips/... is what setup.sh asks for. */
 var DOWNLOADS = LIPS + "/downloads/alpacalips";
 
+/* ---- shse's https listener ------------------------------------------
+ *
+ * Its browser extension requires https; an MCP client cannot accept a
+ * self-signed certificate and keeps using the plain listener above, where
+ * /apps/shse/mcp.json already answers. So this block exists for the
+ * extension alone and carries no map: a listen block without one inherits
+ * the routes built below, which is what makes "side by side" work.
+ *
+ * typeof-guarded because a server_conf.js generated before these
+ * variables existed is still a valid config; it simply has no listener.
+ */
+if (typeof confShsePort !== "undefined" && confShsePort
+    && typeof confShseKey !== "undefined" && confShseKey
+    && typeof confShseCert !== "undefined" && confShseCert) {
+    if (rampart.utils.stat(confShseKey) && rampart.utils.stat(confShseCert)) {
+        serverConf.listen.push({
+            bind:        bindList(confAddr || "localhost", confShsePort),
+            secure:      true,
+            sslKeyFile:  confShseKey,
+            sslCertFile: confShseCert
+        });
+        rampart.utils.printf("https    = %s  (shse extension)\n",
+            bindList(confAddr || "localhost", confShsePort).join(", "));
+    } else {
+        rampart.utils.fprintf(rampart.utils.stderr,
+            "shse: no https listener -- %s or %s is missing\n",
+            confShseKey, confShseCert);
+    }
+}
+
 serverConf.appendMap = { "/zim/": { proxy: KIWIX + "/", timeout: 60 } };
 if (rampart.utils.stat(DOWNLOADS))
     serverConf.appendMap["/downloads/alpacalips/"] = DOWNLOADS;

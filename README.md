@@ -25,7 +25,7 @@ runtime instead:
 curl -fsSL https://rampart.dev/install-alpacalips.sh | sh
 ```
 
-That fetches a 95 KB tarball into `./alpacalips`, checks it against its
+That fetches a 3 MB tarball into `./alpacalips`, checks it against its
 published checksum, asks what to install, and downloads it. It needs
 [rampart 0.7.5](https://rampart.dev/download.html) and installs it in the 
 same directory if rampart is not already installed. 
@@ -307,6 +307,56 @@ itself correctly before anything is built).
 
 Every path the server uses is derived from where `server_conf.js` sits,
 so the tree can be moved without editing anything.
+
+## A personal search engine beside it
+
+[SHSE](https://github.com/aflin/Self_Hosted_Search_Engine) is vendored in
+`web/`: a browser extension stores the pages you visit and this server
+indexes them. MIT licensed, and separate from the corpus by design —
+`lips_*` answers what public sources say, `shse_*` answers what you have
+already read. Same three verbs with the same shapes (`search`, `fetch`,
+`locate`), distinct prefixes, so a model that has learned one knows the
+other.
+
+```sh
+./setup.sh --shse     # or answer yes when setup offers it
+```
+
+That links `web/data` to the data directory, writes a self-signed
+certificate into `$DATA/tls`, and adds one listen block. Then open
+`/apps/shse/` to create the owner account: the first account is made in
+the browser because that is the only caller of SHSE's
+`makeSystemTables()`. Afterwards `rampart web/apps/shse.js listUsers`
+prints the key an MCP client needs, and `makeUserdb <name>` adds a user.
+
+**Two listeners, for one reason.** The extension requires https, while an
+MCP client uses its runtime's CA store and has no "accept anyway" — so it
+needs plain http. Both at once, therefore: the existing port carries the
+corpus, SHSE's UI and both MCP endpoints, and a second port carries https
+for the extension. A listen block with no map of its own inherits the
+routes, so that is one extra block rather than a second routing table.
+
+**The certificate is permanent, not a stopgap.** No public CA can validate
+a private address, and a public certificate would need renewing over the
+network every sixty days; the handshake itself works offline.
+`crypto.gen_cert` writes one in process, so openssl need not be installed.
+Its `subjectAltNameType` applies to every entry, so the SAN is ip-typed
+and covers `127.0.0.1` plus the host's own addresses — a browser ignores
+CN and matches the SAN, and a certificate naming only loopback is rejected
+for the address you actually type.
+
+Nothing collides. SHSE exports an object of endpoints, so it answers under
+`/apps/shse/` — which is where its own client JavaScript already looks —
+while each of our apps exports a function and answers at
+`/apps/<name>.json`. Its stylesheets, scripts and images fill `html/css`,
+`html/js` and `html/images`, which the corpus UI does not use. Its
+databases are created in the data directory beside `corpus/`, one per
+user, so one box can serve several people's private reading alongside the
+single shared corpus.
+
+One network habit to know about: SHSE refreshes `public_suffix_list.dat`
+when its copy is over thirty days old. A copy ships in `web/`, so an
+offline install falls back to that after one failed attempt.
 
 ## Does the corpus help?
 

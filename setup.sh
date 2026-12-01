@@ -39,6 +39,11 @@
 #                              the published current one. Payloads stay up for
 #                              a week, so this pins an install to one, or puts
 #                              the previous one back, with nothing republished
+#   ./setup.sh --shse          set up the personal search engine installed
+#                              beside the corpus: a self-signed certificate
+#                              and a second port, https, for its browser
+#                              extension. Its MCP endpoint stays on the main
+#                              port. Offered interactively otherwise
 #   ./setup.sh --base-url URL  set the citation host without being asked
 #                              ("-" means use each client's own host)
 #   ./setup.sh --bind LIST     listen on LIST, a comma separated set of
@@ -106,6 +111,11 @@ REPLACE_CORPUS=0 # --replace-corpus: fetch a newer corpus over the one here
 # payloads stay published for a week, so this is how an install pins to
 # one, or goes back to the previous one without waiting for a republish.
 CORPUS_DIR_OPT=${LIPS_CORPUS_DIR:-}
+# --shse: set up the personal search engine without being asked, for a
+# scripted install. Its https port is only for the browser extension.
+SHSE_FLAG=0
+SHSE_READY=0
+SHSE_PORT=${LIPS_SHSE_PORT:-8443}
 OWN_RAMPART=0
 WANT_RAMPART=1
 WANT_NEWS=0
@@ -141,6 +151,7 @@ while [ $# -gt 0 ]; do
         --accept-license) ACCEPT_LIC=1; shift ;;
         --replace-corpus) REPLACE_CORPUS=1; WANT_CORPUS=1; CHOSE=1; shift ;;
         --corpus-dir) CORPUS_DIR_OPT=${2:-}; shift 2 ;;
+        --shse)       SHSE_FLAG=1; shift ;;
         # The WHOLE header, not a line range: a fixed range silently
         # hides whatever is added past it, which is how --check and
         # --delete-first became invisible the moment they were documented.
@@ -1417,6 +1428,85 @@ fi
 #
 # Also when --check fell through to install into a tree that has no
 # config yet: a corpus with no server_conf.js cannot be served.
+# ---- shse, if it is installed here ---------------------------------
+# Offered, never assumed: it opens a second port and writes a key. -y
+# means "do not ask before a download", not "enable a service", so a
+# scripted install takes --shse to get it.
+if [ -f "$WEB/apps/shse.js" ] && [ ! -f "$DATA/tls/shse.crt" ]; then
+    _dosh=0
+    if [ "$SHSE_FLAG" -eq 1 ]; then
+        _dosh=1
+    elif [ -t 0 ] && [ "$YES" -eq 0 ]; then
+        echo
+        echo "A personal search engine (SHSE) is installed alongside the corpus."
+        echo "It indexes the pages you visit, through a browser extension, and"
+        echo "answers them as its own MCP tools -- separate from the corpus."
+        printf 'set it up now? [y/N] '
+        read -r _a
+        case "$_a" in y|Y|yes|YES) _dosh=1 ;; esac
+    fi
+    if [ "$_dosh" -eq 1 ]; then
+        echo
+        # The CLI derives dataRoot as web/data while the server passes its
+        # own; without this link the setup verbs and the running server use
+        # different databases.
+        ln -sfn "$DATA" "$WEB/data" \
+            && say "web/data" "-> $DATA"
+        mkdir -p "$DATA/tls" && chmod 700 "$DATA/tls"
+        # SANs are ip-typed: a browser ignores CN and matches the SAN, and
+        # one certificate cannot carry both ip and dns names. 127.0.0.1 is
+        # always in, plus the address being bound when there is one.
+        # Every address a browser might use, because the SAN is what it
+        # matches. "all" names no address, so they are collected from the
+        # interfaces: ip(8) on Linux, ifconfig(8) on macOS.
+        _sans="127.0.0.1"
+        case "$BIND" in
+            all|"")
+                for _b in $( { ip -o -4 addr show scope global 2>/dev/null \
+                                 | awk '{print $4}' | cut -d/ -f1
+                               ifconfig 2>/dev/null \
+                                 | awk '/inet /{print $2}' | sed 's/^addr://'
+                             } | grep -E '^[0-9]+\.[0-9]+\.' \
+                               | grep -v '^127\.' | sort -u ); do
+                    _sans="$_sans $_b"
+                done ;;
+            localhost) ;;
+            *) for _b in $(printf '%s' "$BIND" | tr ',' ' '); do
+                   case "$_b" in
+                       *[0-9].[0-9]*) _sans="$_sans $_b" ;;
+                   esac
+               done ;;
+        esac
+        say "certificate" "self-signed, SAN ip: $(echo $_sans | tr ' ' ',')"
+        # RAMPART is set by discovery, which --no-rampart skips; an empty
+        # value ran `"" -gc` and failed silently.
+        _rp=${RAMPART:-$(command -v rampart 2>/dev/null)}
+        if [ -z "$_rp" ]; then
+            say "certificate" "no rampart to generate it with -- shse left unconfigured"
+        elif "$_rp" -gc "
+            var crypto = require('rampart-crypto'), u = rampart.utils;
+            var sans = '$_sans'.split(/[ ]+/);
+            var r = crypto.gen_cert('/CN=' + sans[sans.length - 1], {
+                days: 3650, bits: 2048,
+                subjectAltName: sans, subjectAltNameType: 'ip'
+            });
+            if (!r || !r.cert) { u.fprintf(u.stderr, 'gen_cert failed\n'); process.exit(1); }
+            u.fprintf('$DATA/tls/shse.key', '%s', r.key);
+            u.fprintf('$DATA/tls/shse.crt', '%s', r.cert);
+        " 2>/dev/null; then
+            chmod 600 "$DATA/tls/shse.key"
+            conf_set SHSE_TLS_PORT "$SHSE_PORT"
+            conf_set SHSE_KEY  "$DATA/tls/shse.key"
+            conf_set SHSE_CERT "$DATA/tls/shse.crt"
+            say "valid" "3650 days, $DATA/tls/shse.crt"
+            SHSE_READY=1
+        else
+            say "certificate" "gen_cert FAILED -- shse left unconfigured"
+        fi
+    fi
+fi
+
+
 if [ "$CHECK_FLAG" -eq 0 ] || [ ! -f "$WEB/server_conf.js" ]; then
     BIND_ADDR=$(bind_list "$BIND") || exit 1
     if write_server_conf "$BIND_ADDR" "$PORT" "$CITE" "$DATA" "$HERE/zim"; then
@@ -2068,6 +2158,16 @@ if [ -n "$LIC_LINE" ]; then
 fi
 
 echo "then open http://$CITE_HOST:$PORT/  (MCP at /apps/mcp.json)"
+if [ "$SHSE_READY" -eq 1 ]; then
+    echo
+    echo "personal search engine (shse):"
+    echo "  https://$CITE_HOST:$SHSE_PORT/apps/shse/   create the owner account here"
+    echo "    the certificate is self-signed, so the browser asks once"
+    echo "  http://$CITE_HOST:$PORT/apps/shse/mcp.json  its MCP endpoint"
+    echo "    plain http on purpose: MCP clients cannot accept a self-signed cert"
+    echo "  rampart web/apps/shse.js listUsers         prints the key an MCP client needs"
+    echo "  browser extensions are linked from https://github.com/aflin/Self_Hosted_Search_Engine"
+fi
 [ "$WANT_KIWIX" -eq 1 ] && echo "  kiwix:  bash $HERE/tools/zim-serve.sh start"
 
 exit 0

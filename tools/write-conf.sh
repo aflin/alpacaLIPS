@@ -47,6 +47,16 @@ write_server_conf() {
         else
             echo "var confZim     = \"$zim\";"
         fi
+        # SHSE's https listener, for its browser extension. Read from the
+        # stored settings rather than passed in, so servers.sh regenerates
+        # the same listener without needing to know about any of this.
+        local sp sk sc
+        sp=$(conf_get SHSE_TLS_PORT 2>/dev/null)
+        sk=$(conf_get SHSE_KEY 2>/dev/null)
+        sc=$(conf_get SHSE_CERT 2>/dev/null)
+        echo "var confShsePort = ${sp:-0};"
+        echo "var confShseKey  = \"$sk\";"
+        echo "var confShseCert = \"$sc\";"
         echo "var confZimBase = \"\";        /* set only if kiwix is on another host */"
         echo "var confKiwix   = \"\";        /* local kiwix-serve; \"\" = 127.0.0.1:8098 */"
         echo

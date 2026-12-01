@@ -56,8 +56,12 @@ function confValue(name, dflt) {
 }
 var DATA  = confValue("DATA", HERE + "/downloads");
 /* Where the archives are, by the same rule as config.sh. */
+/* DOWNLOAD_DIR through confValue as well, not the environment alone:
+   config.sh resolves ${DOWNLOAD_DIR:-$DATA}/archives, and reading only
+   one of the two from config.local.sh pointed this at $DATA/archives. */
 var KIWIX = String(process.env.KIWIX
-                   || ((process.env.DOWNLOAD_DIR || DATA) + "/archives"));
+                   || ((process.env.DOWNLOAD_DIR
+                        || confValue("DOWNLOAD_DIR", DATA)) + "/archives"));
 var STG   = DATA + "/staging";
 
 var sql = new Sql.init(DB);

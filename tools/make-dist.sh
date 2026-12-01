@@ -109,6 +109,16 @@ cp "$LIPS/web/apps/"*.js       "$RUN/web/apps/"
 # resolve module id".
 cp "$LIPS/web/lib/"*.js        "$RUN/web/lib/"
 cp "$LIPS/web/html/index.html" "$RUN/web/html/"
+# SHSE's UI, when it is vendored here: css, js and theme images, plus the
+# public suffix list it reads so it need not fetch one. cp -a keeps
+# html/css/themes/current -> base, which every themed stylesheet goes
+# through.
+for _d in css js images; do
+    [ -d "$LIPS/web/html/$_d" ] \
+        && cp -a "$LIPS/web/html/$_d" "$RUN/web/html/"
+done
+[ -f "$LIPS/web/public_suffix_list.dat" ] \
+    && cp -a "$LIPS/web/public_suffix_list.dat" "$RUN/web/"
 say "web/" "$(find "$RUN/web" -type f | wc -l) files"
 # Only the tools a runtime needs: find or install rampart, start kiwix,
 # and install kiwix.
