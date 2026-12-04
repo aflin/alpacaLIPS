@@ -172,7 +172,7 @@ function esc(s) {
 }
 function num(n) { return Number(n).toLocaleString(); }
 
-/* ONE url per document. /apps/doc decides what to show: it redirects to
+/* ONE url per document. /apps/lips/doc decides what to show: it redirects to
    the proxied archive page while kiwix answers, and renders the stored
    text when it does not -- so the title link is "the document" and
    &text=1 forces the indexed bytes, which is what makes a quotation
@@ -181,7 +181,7 @@ function num(n) { return Number(n).toLocaleString(); }
    spaces, slashes and colons (gutenberg titles especially), so it must
    be encoded whole and never assembled from pre-encoded pieces. */
 function docUrl(r) {
-  return "/apps/doc?id=" + encodeURIComponent(r.source + ":" + r.path);
+  return "/apps/lips/doc?id=" + encodeURIComponent(r.source + ":" + r.path);
 }
 
 function fillSources(list, newsItems) {
@@ -282,7 +282,7 @@ function render(j) {
            internet. The outlets need a connection, so they are labelled
            and come second. */
         (r.docs || []).forEach(function (d) {
-          var du = "/apps/doc?id=" + encodeURIComponent(d.id);
+          var du = "/apps/lips/doc?id=" + encodeURIComponent(d.id);
           h += '<a class="open" href="' + esc(du) + '">' + esc(d.title) +
                (d.kind === "event page" ? " \u2605" : "") + "</a>";
         });
@@ -392,7 +392,7 @@ function search(push) {
   writeUrl({ q: q, n: n, source: s, skip: curSkip }, !!push);
   go.disabled = true;
   out.innerHTML = '<div class="empty">Searching&hellip;</div>';
-  fetch("/apps/search.json?q=" + encodeURIComponent(q) +
+  fetch("/apps/lips/search.json?q=" + encodeURIComponent(q) +
         "&n=" + encodeURIComponent(n) +
         (curSkip ? "&skip=" + curSkip : "") +
         (s ? "&source=" + encodeURIComponent(s) : ""))
@@ -417,7 +417,7 @@ function applyUrl() {
   } else {
     out.innerHTML = '<div class="empty">Enter a query.</div>';
     /* no query: still need the collection list and the counts */
-    fetch("/apps/search.json?q=").then(function (r) { return r.json(); })
+    fetch("/apps/lips/search.json?q=").then(function (r) { return r.json(); })
       .then(function (j) { fillSources(j.sources, j.newsItems); fillCounts(j); })
       .catch(function () {});
   }

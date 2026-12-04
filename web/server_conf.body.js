@@ -117,7 +117,7 @@ BINDS.forEach(function (b) {
  *
  * MOUNTED UNCONDITIONALLY, and deliberately not gated on a startup
  * probe. The route's existence is no longer the thing that decides what
- * a reader sees: apps/doc.js probes kiwix per request and either
+ * a reader sees: lib/doc.js probes kiwix per request and either
  * redirects here or renders the stored text, so starting or stopping
  * kiwix takes effect with no restart of this server. Gating the mount
  * would have put that decision back at startup -- kiwix brought up
@@ -135,7 +135,12 @@ BINDS.forEach(function (b) {
  * with --urlRootLocation. The one exception is an absolute
  * "/skin/blank.html" in the viewer, so /skin/ is mapped too.
  */
-var KIWIX = "http://127.0.0.1:8098";
+/* confKiwix comes from the generated header above, set by --kiwix-port.
+   The proxy entries below are built from this, so the port has to be
+   known before the map is -- which is why it is a config value rather
+   than something probed. */
+var KIWIX = (typeof confKiwix !== "undefined" && confKiwix)
+          ? String(confKiwix) : "http://127.0.0.1:8098";
 
 /* Mounted 1:1 at the top level, NOT only under /zim/.
  *
@@ -154,7 +159,7 @@ var KIWIX = "http://127.0.0.1:8098";
  *
  * These names are now ours as far as this server is concerned: /search
  * in particular is taken, so our own search endpoint stays at
- * /apps/search.json.
+ * /apps/lips/search.json.
  */
 /* Each entry is mapped as its own route, so a top-level file kiwix
    serves needs naming explicitly: "/viewer" does not cover

@@ -5,7 +5,7 @@
  * Writes INVENTORY.txt (to read) and inventory.json (to parse) beside
  * the payloads, so the question "what is actually in this 112 GB?" can
  * be answered with a 4 KB download. The opening sentence is taken from
- * web/lib/corpus-inventory.js, the file the build generates and the MCP
+ * web/lib/lips/corpus-inventory.js, the file the build generates and the MCP
  * server serves, so the published description and the one a model is
  * given are the same words.
  *
@@ -25,7 +25,7 @@ if (!DB)  DB  = HERE + "/build/corpus";
 if (!OUT) OUT = HERE + "/downloads/alpacalips";
 
 var summary = "";
-try { summary = String(require(HERE + "/web/lib/corpus-inventory.js").text); }
+try { summary = String(require(HERE + "/web/lib/lips/corpus-inventory.js").text); }
 catch (e) { summary = ""; }
 
 var sql = new Sql.init(DB);
@@ -103,8 +103,8 @@ fprintf(OUT + "/inventory.json", "%s\n", JSON.stringify(j, null, 1));
    published text is the served text -- and no server need be running. */
 var instr = "";
 try {
-    instr = String(require(HERE + "/web/lib/mcp-instructions.js")(
-        require(HERE + "/web/lib/corpus-inventory.js")));
+    instr = String(require(HERE + "/web/lib/lips/mcp-instructions.js")(
+        require(HERE + "/web/lib/lips/corpus-inventory.js")));
 } catch (e) { instr = ""; }
 if (instr) {
     var ih = "alpacaLIPS -- the instructions this corpus gives an MCP client\n" +
@@ -113,7 +113,7 @@ if (instr) {
     fprintf(OUT + "/INSTRUCTIONS.txt", "%s%s\n", ih, instr);
     printf("  instructions     %d chars\n", instr.length);
 } else {
-    printf("  instructions     could not be read from web/apps/mcp.js\n");
+    printf("  instructions     could not be read from web/lib/lips/mcp-instructions.js\n");
 }
 
 printf("  inventory        %s documents, %d archives, %d collections\n",

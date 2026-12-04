@@ -159,6 +159,21 @@ function unentity(u) {
  * to en.wikipedia.org otherwise. An external link that is plainly
  * external beats a relative one that 404s inside the archive.
  */
+/* Does the CORPUS hold this article? Memoised: the staged pages link
+   hundreds of thousands of titles between them and the same ones recur,
+   so one indexed lookup per distinct title is the whole cost. */
+var corpusSeen_ = {};
+function corpusHasArticle(t) {
+    if (t in corpusSeen_) return corpusSeen_[t];
+    var found = 0;
+    try {
+        sql.exec("select SrcPath from corpus where Source = ? and SrcPath = ?;",
+                 ["wikipedia_en", t], { maxRows: 1 }, function () { found = 1; });
+    } catch (e) { found = 0; }
+    corpusSeen_[t] = found;
+    return found;
+}
+
 function rewriteOffline(html, wantImg, wantCss, haveArticle) {
     var out = String(html);
 
@@ -183,6 +198,16 @@ function rewriteOffline(html, wantImg, wantCss, haveArticle) {
         var t = decodeURIComponent(target.split("#")[0]).replace(/ /g, "_");
         var frag = target.indexOf("#") > -1 ? "#" + target.split("#").slice(1).join("#") : "";
         if (haveArticle[t]) return 'href="../A/' + t + '.html' + frag + '"';
+        /* In the corpus: link to the endpoint that decides at request time
+           whether to show the archive page or the stored text. A reader
+           with no internet can open this; en.wikipedia.org they cannot,
+           and 87% of what these pages link is in the corpus. */
+        if (corpusHasArticle(t))
+            return 'href="/apps/lips/doc?id=wikipedia_en%3A' +
+                   encodeURIComponent(t) + frag + '"';
+        /* Neither here nor in the corpus: the live article is better than
+           a dead link, and it is marked as needing the network by being
+           the only absolute link left. */
         return 'href="https://en.wikipedia.org/wiki/' + target + '"';
     });
 
@@ -230,6 +255,11 @@ function getFile(url, path) {
 
 /* ---------- the window ----------------------------------------------- */
 var sql = new Sql.init(DB);
+/* The corpus's own wikipedia snapshot date, set by windowStart() and
+   used again in step 4: an article edited since this date has moved on
+   from the copy the corpus holds. */
+var CORPUS_ASOF = "";
+
 function windowStart() {
     if (SINCE) return SINCE;
     /* The full-wikipedia build, not the newest archive in the collection:
@@ -241,6 +271,7 @@ function windowStart() {
         var z = String(r.Zim), s = String(r.Asof || "");
         if (/_all_/.test(z) && s > asof) asof = s;
     });
+    CORPUS_ASOF = asof;
     var floor = new Date(Date.now() - 30 * 86400000);
     var start = asof ? new Date(new Date(asof + "T00:00:00Z").getTime() - 7 * 86400000)
                      : floor;
@@ -310,6 +341,43 @@ MONTHS.forEach(function (mon) {
 var titles = Object.keys(linked).sort();
 printf("linked   : %d distinct articles across %d month pages\n", titles.length, MONTHS.length);
 
+/* ---------- 2b. which of them are TOPIC articles --------------------
+ * The heading stack, not the item bodies. "Middle Eastern crisis / 2026
+ * Iran war" are the articles written ABOUT the situation, and the ones a
+ * developing story edits; an item's own links are mostly countries and
+ * common nouns (Botswana, Naval mine) that change for unrelated reasons.
+ *
+ * Parsed exactly as import/news-items.js parses it, from the same cached
+ * pages: the text before a nested <ul> is that level's heading, and its
+ * links are the topic articles for everything inside. Inferring this from
+ * the stored news table instead would be string matching, which is 63%
+ * exact -- the markup is not.
+ */
+var topicLinked = {};
+MONTHS.forEach(function (mon) {
+    var tf = PORTALS + "/" + mon + ".html";
+    if (!stat(tf)) return;
+    var th = readFile(tf, { returnString: true });
+    var tre = /<p><b>([^<]+)<\/b><\/p>|<(ul|li)\b[^>]*>|<\/(ul|li)>/g;
+    var tpos = 0, tbuf = "", tm;
+    while ((tm = tre.exec(th)) !== null) {
+        tbuf += th.substring(tpos, tm.index);
+        tpos = tm.index + tm[0].length;
+        if (tm[1] !== undefined) { tbuf = ""; }           /* section heading */
+        else if (tm[2] === "ul") {                        /* a nested list */
+            var lre = /href="\.\/([^"#]+)"/g, lm;
+            while ((lm = lre.exec(tbuf)) !== null) {
+                var lt = decodeURIComponent(lm[1]).replace(/_/g, " ")
+                             .replace(/\s+/g, " ").trim();
+                if (lt && !SKIP_NS.test(lt)) topicLinked[lt.replace(/ /g, "_")] = 1;
+            }
+            tbuf = "";
+        } else { tbuf = ""; }                             /* <li>, </ul>, </li> */
+    }
+});
+printf("topics   : %d of those are topic articles (heading links)\n",
+       Object.keys(topicLinked).length);
+
 /* ---------- 3. canonicalise, and learn the redirects ----------------- */
 /* Resolving redirects here does two jobs: it stops us fetching the same
    article under two names, and it fills the TSV that lets links inside
@@ -369,18 +437,44 @@ printf("canonical: %d after redirects (%d redirects known)\n",
        canon.length, Object.keys(state.redirects).length);
 
 /* ---------- 4. drop what the corpus already has ---------------------- */
-var want = [], inCorpus = 0;
+var want = [], inCorpus = 0, topicStale = 0, settled = 0;
+var corpusTopics = [];
 canon.forEach(function (t) {
     if (!ALL) {
         var found = 0;
         sql.exec("select SrcPath from corpus where Source = ? and SrcPath = ?;",
                  ["wikipedia_en", t], { maxRows: 1 }, function () { found = 1; });
-        if (found) { inCorpus++; return; }
+        if (found) {
+            inCorpus++;
+            /* A topic article the corpus has is still a candidate: it is
+               where a running story records what happened, so the corpus
+               copy predates the event by construction. Ordinary links are
+               left to the corpus -- refreshing every country mentioned in
+               passing was measured at 84% of 7633 articles and over a
+               gigabyte in a payload that ships three times a day. */
+            if (topicLinked[t]) corpusTopics.push(t);
+            return;
+        }
     }
     want.push(t);
 });
+/* Only those Wikipedia has actually edited since the snapshot: packing a
+   settled article would ship a second identical copy. One batched
+   revisions query per 45 titles, the same one step 5 uses. */
+if (corpusTopics.length && !DRY) {
+    var tts = {};
+    currentRevs(corpusTopics, tts);
+    corpusTopics.forEach(function (t) {
+        if (CORPUS_ASOF && tts[t] && tts[t] > CORPUS_ASOF + "T00:00:00Z") {
+            want.push(t); topicStale++;
+        } else settled++;
+    });
+    printf("topics   : %d of %d corpus-held topic articles edited since %s%s\n",
+           topicStale, corpusTopics.length, CORPUS_ASOF || "(unknown)",
+           settled ? ", " + settled + " settled and skipped" : "");
+}
 printf("to pack  : %d articles (%d already in the corpus%s)\n",
-       want.length, inCorpus, ALL ? ", packed anyway" : ", skipped");
+       want.length, inCorpus, ALL ? ", packed anyway" : ", all but the stale topics skipped");
 
 /* ---------- 5. fetch what is missing or has changed ------------------ */
 /* Everything we pack is, by definition, absent from the corpus: a page
@@ -388,7 +482,7 @@ printf("to pack  : %d articles (%d already in the corpus%s)\n",
    cached copy is checked against the live revision and re-fetched when
    it has moved on. Background articles are not chased -- the news item
    itself carries what is new about them. */
-function currentRevs(list) {
+function currentRevs(list, tsOut) {
     var revs = {}, batch = [];
     function flush() {
         if (!batch.length) return;
@@ -399,7 +493,12 @@ function currentRevs(list) {
             try {
                 JSON.parse(body).query.pages.forEach(function (p) {
                     if (p.missing || !p.revisions) return;
-                    revs[String(p.title).replace(/ /g, "_")] = p.revisions[0].revid;
+                    var key = String(p.title).replace(/ /g, "_");
+                    revs[key] = p.revisions[0].revid;
+                    /* The same request already asks for the timestamp;
+                       step 4 needs it to tell a moved-on article from a
+                       settled one. */
+                    if (tsOut) tsOut[key] = String(p.revisions[0].timestamp || "");
                 });
             } catch (e) {}
         }
@@ -417,6 +516,10 @@ var cachedWanted = want.filter(function (t) { return stat(cacheFile(t)); });
 var live = (DRY || !cachedWanted.length) ? {} : currentRevs(cachedWanted);
 
 var nnew = 0, nupd = 0, nhave = 0, nfail = 0;
+/* What failed, for the retry pass below: a fetch that failed once in a
+   long run has usually failed on pace, not on content. */
+var failedPages = [];
+
 for (var w = 0; w < want.length; w++) {
     var t = want[w], f = cacheFile(t), st = state.pages[t] || {};
     var haveIt = stat(f);
@@ -425,12 +528,37 @@ for (var w = 0; w < want.length; w++) {
     if (LIMIT && (nnew + nupd) >= LIMIT) { printf("  --limit %d reached\n", LIMIT); break; }
     if (DRY) { printf("  would fetch %s%s\n", t, changed ? " (changed)" : ""); haveIt ? nupd++ : nnew++; continue; }
     var html = get(REST + encodeURIComponent(t.replace(/_/g, " ")));
-    if (!html) { printf("  %s: FETCH FAILED\n", t); nfail++; continue; }
+    if (!html) {
+        printf("  %s: FETCH FAILED\n", t);
+        nfail++; failedPages.push(t); continue;
+    }
     fprintf(f, "%s", html);
     state.pages[t] = { fetched: TODAY, bytes: html.length,
                        revid: live[t] || (st.revid || 0) };
     if (changed) nupd++; else nnew++;
     if (((nnew + nupd) % 25) === 0) { saveState(); printf("  ... %d fetched\n", nnew + nupd); }
+}
+/* One more pass over the failures, after a breather. Transient is the
+   common case -- 40 of 40 image failures in the 2026-12-03 run answered
+   200 minutes later -- and a page missing from the ZIM is a citation
+   that does not open. One pass only: a second failure minutes later is
+   not about pace. */
+if (failedPages.length && !DRY) {
+    printf("retry    : %d page%s that failed, after %ds\n",
+           failedPages.length, failedPages.length === 1 ? "" : "s", 15);
+    sleep(15);
+    var rok = 0;
+    failedPages.forEach(function (t) {
+        var rf = cacheFile(t), rst = state.pages[t] || {};
+        var rhtml = get(REST + encodeURIComponent(t.replace(/_/g, " ")));
+        if (!rhtml) { printf("  %s: FAILED AGAIN\n", t); return; }
+        fprintf(rf, "%s", rhtml);
+        state.pages[t] = { fetched: TODAY, bytes: rhtml.length,
+                           revid: live[t] || (rst.revid || 0) };
+        rok++; nnew++; nfail--;
+        sleep(Math.max(PAUSE, 2000) / 1000);
+    });
+    printf("retry    : %d of %d recovered\n", rok, failedPages.length);
 }
 saveState();
 printf("fetched  : %d new, %d updated, %d already cached, %d failed\n",
@@ -464,6 +592,53 @@ want.forEach(function (t) {
     packed++;
 });
 
+/* Section anchors for the portal pages.
+ *
+ * The day container (class="current-events-main", with the date in a
+ * <span class="bday">) already carries an id like "2026_December_01";
+ * the sections inside it are <p><b>Law and crime</b></p> with no anchor
+ * at all. A citation can only point at the day, which is a median of 19
+ * items to scan. These ids make it a median of 2.
+ *
+ * sectionSlug is the contract with web/apps/lips.js, which builds the
+ * citation URL: same rule, both sides.
+ */
+function sectionSlug(name) {
+    return String(name).toLowerCase().replace(/[^a-z0-9]+/g, "-")
+                       .replace(/^-+|-+$/g, "");
+}
+
+function dayAnchorFor(iso) {       /* 2026-12-01 -> 2026_December_01 */
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ""));
+    if (!m) return "";
+    var names = ["January", "February", "March", "April", "May", "June",
+                 "July", "August", "September", "October", "November",
+                 "December"];
+    var mon = names[Number(m[2]) - 1];
+    return mon ? m[1] + "_" + mon + "_" + m[3] : "";
+}
+
+function anchorSections(html) {
+    /* Split on the day container, exactly as import/news-items.js does,
+       so "which day is this section in" is answered the same way. */
+    var parts = String(html).split('class="current-events-main');
+    for (var i = 1; i < parts.length; i++) {
+        var d = /<span class="bday[^"]*"[^>]*>(\d{4}-\d{2}-\d{2})</.exec(parts[i]);
+        if (!d) continue;
+        var day = dayAnchorFor(d[1]);
+        if (!day) continue;
+        /* Only the bold-paragraph form is a section heading; anything
+           already carrying an id is left alone. */
+        parts[i] = parts[i].replace(/<p><b>([^<]+)<\/b><\/p>/g,
+            function (whole, name) {
+                var slug = sectionSlug(name);
+                if (!slug) return whole;
+                return '<p id="' + day + '-' + slug + '"><b>' + name + '</b></p>';
+            });
+    }
+    return parts.join('class="current-events-main');
+}
+
 /* The portal pages themselves, so the month's news is browsable and
    searchable as a document, not only as parsed items. */
 MONTHS.forEach(function (mon) {
@@ -471,11 +646,14 @@ MONTHS.forEach(function (mon) {
     if (!stat(f)) return;
     var name = "Portal_Current_events_" + mon;
     var dest = STAGE + "/A/" + name + ".html";
+    /* Anchored before rewriting, and only in the staged copy: the cache
+       must stay exactly as fetched. --no-images hard-links the cached
+       file, so it is written out here instead when anchors are wanted. */
+    var praw = anchorSections(readFile(f, { returnString: true }));
     if (IMAGES)
-        fprintf(dest, "%s", rewriteOffline(readFile(f, { returnString: true }),
-                                           wantImg, wantCss, haveArticle));
+        fprintf(dest, "%s", rewriteOffline(praw, wantImg, wantCss, haveArticle));
     else
-        exec("ln", "-f", f, dest);
+        fprintf(dest, "%s", praw);
     packed++;
 });
 
@@ -523,6 +701,7 @@ if (IMAGES && Object.keys(wantCss).length) {
 /* Fetch what the staged pages now reference, skipping anything already
    in the media cache. */
 var imgNew = 0, imgHave = 0, imgFail = 0, imgBytes = 0;
+var failedImgs = [];
 if (IMAGES) {
     var urls = Object.keys(wantImg);
     printf("images   : %d distinct referenced\n", urls.length);
@@ -534,6 +713,7 @@ if (IMAGES) {
             /* Named, not just counted: 11 failures with no url between
                them told me nothing about why. */
             imgFail++;
+            failedImgs.push(u);
             printf("  image FAILED: %s\n", u.substring(0, 110));
             exec("rm", "-f", mf); return;
         }
@@ -544,6 +724,31 @@ if (IMAGES) {
         packed++;
         if (imgNew && (imgNew % 200) === 0) printf("  ... %d images fetched\n", imgNew);
     });
+    /* The same second chance, and for the same measured reason. An
+       image that comes back now still gets linked into the staged
+       tree, so the page it belongs to is complete in this build
+       rather than the next one. */
+    if (failedImgs.length) {
+        printf("retry    : %d image%s that failed, after %ds\n",
+               failedImgs.length, failedImgs.length === 1 ? "" : "s", 20);
+        sleep(20);
+        var iok = 0;
+        failedImgs.forEach(function (u) {
+            var key = wantImg[u], mf = MEDIA + "/" + key;
+            if (!getFile(u, mf)) {
+                printf("  image FAILED AGAIN: %s\n", u.substring(0, 110));
+                exec("rm", "-f", mf);
+                return;
+            }
+            var st2 = stat(mf);
+            if (st2) imgBytes += Number(st2.size);
+            var lr2 = exec("ln", "-f", mf, STAGE + "/I/" + key);
+            if (lr2.exitStatus !== 0) exec("cp", mf, STAGE + "/I/" + key);
+            packed++; imgNew++; imgFail--; iok++;
+            sleep(Math.max(IMGPAUSE, 1000) / 1000);
+        });
+        printf("retry    : %d of %d images recovered\n", iok, failedImgs.length);
+    }
     printf("images   : %d fetched, %d cached, %d failed, %.1f MB\n",
            imgNew, imgHave, imgFail, imgBytes / 1048576);
 }

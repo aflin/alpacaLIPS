@@ -344,7 +344,7 @@ if [ "$DO_CORPUS" -eq 1 ]; then
               printf 'packed %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
               rampart -gc 'var u = rampart.utils;
                   try {
-                      var i = require("'"$LIPS"'/web/lib/corpus-inventory.js");
+                      var i = require("'"$LIPS"'/web/lib/lips/corpus-inventory.js");
                       u.printf("documents %d\narchives %d\nsnapshots %s\n",
                                i.docs, i.archives, i.asof);
                   } catch (e) {}' 2>/dev/null

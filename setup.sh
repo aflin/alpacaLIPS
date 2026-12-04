@@ -17,9 +17,18 @@
 #                              release and stop. Touches no data
 #   ./setup.sh --replace-corpus  fetch the published corpus over the one here
 #   ./setup.sh --no-news       leave the news window alone
-#   ./setup.sh --keep-parts    keep every downloaded corpus part instead of
-#                              deleting each as it is unpacked: a retry costs
-#                              nothing, but it needs far more free space
+#   ./setup.sh --keep-parts    keep every downloaded corpus part after the
+#                              install too, for a repeated install
+#   ./setup.sh --stream-parts  unpack each part and delete it as it goes,
+#                              which needs the least free space
+#   ./setup.sh --kiwix-port N  serve the ZIM archives on port N instead of
+#                              8098. On its own it changes the port of an
+#                              install that is already set up, and stops
+#
+# By default the parts are kept until the unpack finishes, then removed,
+# whenever this disk has room for the corpus and the download at once --
+# so a dropped transfer costs one part, not the whole download. On a disk
+# without that room, each part is unpacked and deleted as it arrives.
 #   ./setup.sh --accept-license  answer kiwix-tools' licence prompt
 #   ./setup.sh -y              assume yes; with --check, install what is behind
 #   ./setup.sh --force         with --upgrade, replace the program files even
@@ -102,6 +111,9 @@ DELETE_FIRST=0
 # already recorded, for files that have been damaged.
 FORCE=0
 KEEP_PARTS=0
+# Set by --stream-parts, which keeps the disk check from choosing to hold
+# every part. Left 0, the choice is made from free space.
+STREAM_FORCED=0
 WANT_UPGRADE=0   # --upgrade: take the published runtime and stop
 CHOSE=0          # did the command line already say what to install?
 WANT_CORPUS=0    # set by --corpus, or below when no selector was given
@@ -128,6 +140,9 @@ CHECK_REPORT=0    # the currency report: --check only
 CITE_SET=""
 BIND_SET=""
 PORT_SET=""
+# --kiwix-port: deliberately does NOT set CHOSE, so that on its own it is
+# a settings change rather than a selected piece of work.
+KIWIX_PORT_SET=""
 RAMPART_SET=${RAMPART:-}
 
 while [ $# -gt 0 ]; do
@@ -148,10 +163,12 @@ while [ $# -gt 0 ]; do
         --no-rampart)  WANT_RAMPART=0; shift ;;
         --upgrade)  WANT_UPGRADE=1; CHOSE=1; shift ;;
         --keep-parts) KEEP_PARTS=1; shift ;;
+        --stream-parts) KEEP_PARTS=0; STREAM_FORCED=1; shift ;;
         --accept-license) ACCEPT_LIC=1; shift ;;
         --replace-corpus) REPLACE_CORPUS=1; WANT_CORPUS=1; CHOSE=1; shift ;;
         --corpus-dir) CORPUS_DIR_OPT=${2:-}; shift 2 ;;
         --shse)       SHSE_FLAG=1; shift ;;
+        --kiwix-port) KIWIX_PORT_SET=${2:-}; shift 2 ;;
         # The WHOLE header, not a line range: a fixed range silently
         # hides whatever is added past it, which is how --check and
         # --delete-first became invisible the moment they were documented.
@@ -215,8 +232,12 @@ hum() {
 # download, and conflating the two aborts a good 5 GiB transfer.
 fsize() {
     local n
-    n=$(stat -c %s "$1" 2>/dev/null) && case "$n" in *[0-9]*) echo "$n"; return 0 ;; esac
-    n=$(stat -f %z "$1" 2>/dev/null) && case "$n" in *[0-9]*) echo "$n"; return 0 ;; esac
+    # -L follows symlinks. Without it stat reports the link itself, whose
+    # size is the length of the path it holds -- so a linked zim measured
+    # about a hundred bytes and was fetched again. Zims are linked
+    # deliberately, to keep one copy on a machine serving several trees.
+    n=$(stat -L -c %s "$1" 2>/dev/null) && case "$n" in *[0-9]*) echo "$n"; return 0 ;; esac
+    n=$(stat -L -f %z "$1" 2>/dev/null) && case "$n" in *[0-9]*) echo "$n"; return 0 ;; esac
     n=$( { wc -c < "$1"; } 2>/dev/null | tr -dc 0-9); [ -n "$n" ] && echo "$n"
 }
 
@@ -283,6 +304,28 @@ need_zstd() {
     return 1
 }
 
+# --retry alone ignores a transfer that drops mid-stream, which is the
+# failure that matters on a 5 GB part. --retry-all-errors covers it, and
+# is absent from the curl macOS 11 ships, so it is tested for once.
+CURL_RETRY_ALL=
+curl --help all 2>/dev/null | grep -q -- "--retry-all-errors" \
+    && CURL_RETRY_ALL=--retry-all-errors
+
+# news_have <file> <expected-bytes> <sha-url>: a complete, correct copy
+# from an earlier run? The news install moves these out of .news-dl, so
+# one left behind is a run that stopped early, and refetching tens of
+# megabytes for it is waste. Anything that does not match is deleted, so
+# a bad leftover cannot wedge every future run.
+news_have() {
+    [ -f "$1" ] || return 1
+    if [ -z "$2" ] || [ "$(fsize "$1")" != "$2" ]; then
+        rm -f "$1"; return 1
+    fi
+    verify "$1" "$3" >/dev/null 2>&1 && return 0
+    rm -f "$1"
+    return 1
+}
+
 fetch() {   # fetch <url> <outfile> [expected-bytes]
     local url="$1" out="$2" want="${3:-}" have=0 rc=1
     mkdir -p "$(dirname "$out")"
@@ -299,8 +342,10 @@ fetch() {   # fetch <url> <outfile> [expected-bytes]
         # from capping this at 8 MB. Into a separate file, because
         # --retry re-issues the request and appending twice would
         # corrupt the part.
-        say "resuming" "$(hum "$have") of $(hum "$want") already here" >&2
-        if curl -fsS -L --retry 3 --retry-delay 5 \
+        # Named, because "114M of 5.0G already here" next to "already
+        # fetched 5.0G" reads as two claims about the same file.
+        say "resuming" "$(basename "$out"): $(hum "$have") of $(hum "$want") here" >&2
+        if curl -fsS -L --retry 5 --retry-delay 5 $CURL_RETRY_ALL \
                 -r "$have-$((want - 1))" -o "$out.chunk" "$url" 2>>"$DLLOG"; then
             cat "$out.chunk" >> "$out.part" && rm -f "$out.chunk" && rc=0
         else
@@ -309,11 +354,13 @@ fetch() {   # fetch <url> <outfile> [expected-bytes]
     fi
     if [ "$rc" -ne 0 ]; then
         rm -f "$out.part" "$out.chunk"
-        curl -fsS -L --retry 3 --retry-delay 5 -o "$out.part" "$url" \
-            2>>"$DLLOG" && rc=0
+        curl -fsS -L --retry 5 --retry-delay 5 $CURL_RETRY_ALL \
+            -o "$out.part" "$url" 2>>"$DLLOG" && rc=0
     fi
     if [ "$rc" -eq 0 ]; then mv -f "$out.part" "$out"; return 0; fi
-    rm -f "$out.part" "$out.chunk"
+    # $out.part is KEPT: the next attempt resumes from it through the
+    # range request above. Deleting it here made that path unreachable.
+    rm -f "$out.chunk"
     # Whatever curl said about it, now that the line is free.
     tail -3 "$DLLOG" 2>/dev/null >&2
     return 1
@@ -665,7 +712,7 @@ do_upgrade() {
     # announces that -- so this says nothing.
     if [ "${1:-}" != "continuing" ]; then
         echo "  the program files only; the corpus, news and archives were"
-        echo "  not touched. ./setup.sh --check says whether they are behind."
+        echo "  not touched. Run ./setup.sh again to update those data files."
     fi
     return 0
 }
@@ -674,9 +721,9 @@ do_upgrade() {
 # that is sparse or preallocated still reads as what has arrived.
 fbytes() {  # fbytes <file>
     if [ ! -e "$1" ]; then echo 0; return 0; fi
-    if blk=$(stat -c %b "$1" 2>/dev/null) && bs=$(stat -c %B "$1" 2>/dev/null); then
+    if blk=$(stat -L -c %b "$1" 2>/dev/null) && bs=$(stat -L -c %B "$1" 2>/dev/null); then
         echo $((blk * bs))
-    elif blk=$(stat -f %b "$1" 2>/dev/null); then
+    elif blk=$(stat -L -f %b "$1" 2>/dev/null); then
         echo $((blk * 512))
     else
         fsize "$1" || echo 0
@@ -738,8 +785,9 @@ progress_loop() {
         if [ "$pdone" -eq 1 ]; then
             # Downloaded, and now waiting its turn through the checksum
             # and the unpacker. Saying so beats a frozen "0/s".
-            printf '\r  %-24s %5s  %-22s\033[K' \
-                   "$PROG_LABEL" "$ppct" "complete, checking" >&2
+            printf '\r  %-24s %5s  %-28s\033[K' \
+                   "$PROG_LABEL" "$ppct" \
+                   "downloaded, checking sha256 of $(hum "${PROG_WANT:-0}")" >&2
         else
             # \033[K: erase whatever the previous, longer line left to
             # the right of this one.
@@ -749,6 +797,51 @@ progress_loop() {
         sleep 1
     done
 }
+# The unpack of a kept-parts payload reads 130 GB and writes 167 with
+# one "unpacking" line to show for it. du on the data directory minus the
+# parts -- which are untouched until the unpack finishes -- is close
+# enough to say how far it has got.
+UNPACK_PID=""
+unpack_start() {   # unpack_start <datadir> <parts-bytes> <expected-bytes>
+    UNP_DIR=$1; UNP_PARTS=${2:-0}; UNP_WANT=${3:-0}
+    UNP_T0=$(date +%s 2>/dev/null || echo 0)
+    if [ ! -t 2 ]; then
+        printf '  %-30s %s\n' "unpacking" \
+               "$(hum "$UNP_WANT") -- this takes a while" >&2
+        return 0
+    fi
+    unpack_loop &
+    UNPACK_PID=$!
+}
+unpack_loop() {
+    while :; do
+        sleep 5
+        _ukb=$(du -sk "$UNP_DIR" 2>/dev/null | awk '{print $1}')
+        [ -n "$_ukb" ] || continue
+        _uex=$(( _ukb * 1024 - UNP_PARTS )); [ "$_uex" -lt 0 ] && _uex=0
+        _upc=""
+        if [ "${UNP_WANT:-0}" -gt 0 ] 2>/dev/null; then
+            _upc=$(( _uex * 100 / UNP_WANT ))
+            # The extracted total is an estimate, so clamp: "103%" reads
+            # like a bug in the thing you are waiting on.
+            [ "$_upc" -gt 100 ] && _upc=100
+            _upc="$_upc%"
+        fi
+        _uel=$(( $(date +%s) - UNP_T0 ))
+        printf '\r  %-24s %5s  %9s of %-10s %dm%02ds elapsed\033[K' \
+               "unpacking" "${_upc:---}" "$(hum "$_uex")" "$(hum "${UNP_WANT:-0}")" \
+               $(( _uel / 60 )) $(( _uel % 60 )) >&2
+    done
+}
+unpack_stop() {
+    [ -n "$UNPACK_PID" ] || return 0
+    kill "$UNPACK_PID" 2>/dev/null
+    wait "$UNPACK_PID" 2>/dev/null || true
+    UNPACK_PID=""
+    [ -t 2 ] && printf '\033[2K\r' >&2
+    return 0
+}
+
 progress_stop() {
     [ -n "$PROG_PID" ] || return 0
     kill "$PROG_PID" 2>/dev/null
@@ -794,7 +887,7 @@ dl_stop() {
     rm -f "$DLLOG" 2>/dev/null
     return 0
 }
-trap '[ -t 2 ] && printf "\033[2K\r" >&2; dl_stop
+trap '[ -t 2 ] && printf "\033[2K\r" >&2; unpack_stop; dl_stop
       echo "interrupted." >&2
       echo "Re-run to carry on: whole parts already fetched are kept, and the" >&2
       echo "one in flight resumes from where it stopped." >&2
@@ -820,7 +913,21 @@ verify() {  # verify <file> <sha256url>
     local want got
     want=$(curl -fsL --max-time 60 "$u" 2>/dev/null | awk '{print $1}')
     [ -n "$want" ] || { say "$(basename "$f")" "no published checksum"; return 0; }
+    # Hashing is slow enough on a big file to look like a hang. When a
+    # progress loop is already drawing, it says this itself -- two writers
+    # on one line would fight.
+    if [ -z "${PROG_PID:-}" ]; then
+        _vb=$(fsize "$f")
+        if [ -t 2 ]; then
+            printf '  %-30s %s\r' "$(basename "$f")" \
+                   "checking sha256 of $(hum "${_vb:-0}")..." >&2
+        else
+            printf '  %-30s %s\n' "$(basename "$f")" \
+                   "checking sha256 of $(hum "${_vb:-0}")" >&2
+        fi
+    fi
     got=$(sha256_of "$f")
+    [ -z "${PROG_PID:-}" ] && [ -t 2 ] && printf '\033[2K\r' >&2
     # No hasher is a stopped install, not a skipped check: every Linux
     # has sha256sum and every macOS has shasum and openssl, so this
     # means something is badly wrong with the system rather than merely
@@ -959,13 +1066,13 @@ if ver_newer; then
     echo
     say "a newer release" "$(ver_field "$VER_REMOTE" version) -- $VER_WHY"
     if [ -t 0 ]; then
-        printf '  upgrade the runtime now? [y/N] '
+        printf '  upgrade the runtime now? [Y/n] '
         read -r _ans
         case "$_ans" in
-            y|Y|yes|YES)
-                do_upgrade || exit 1
+            n|N|no|NO)
+                say "" "left alone; ./setup.sh --upgrade when you want it" ;;
+            *)  do_upgrade || exit 1
                 exit 0 ;;
-            *) say "" "left alone; ./setup.sh --upgrade when you want it" ;;
         esac
     else
         say "" "./setup.sh --upgrade takes it"
@@ -1147,11 +1254,45 @@ fi
 # run, because the answer moves with the machine.
 BIND=$(conf_get BIND); BIND=${BIND:-localhost}
 PORT=$(conf_get PORT); PORT=${PORT:-8099}
+KIWIX_PORT=$(conf_get KIWIX_PORT); KIWIX_PORT=${KIWIX_PORT:-8098}
 if [ -n "$BIND_SET" ]; then
     bind_list "$BIND_SET" >/dev/null || exit 1
     BIND=$BIND_SET; conf_set BIND "$BIND"
 fi
 [ -n "$PORT_SET" ] && { PORT=$PORT_SET; conf_set PORT "$PORT"; }
+if [ -n "$KIWIX_PORT_SET" ]; then
+    case "$KIWIX_PORT_SET" in
+        ""|*[!0-9]*) echo "not a port number: $KIWIX_PORT_SET" >&2; exit 1 ;;
+    esac
+    if [ "$KIWIX_PORT_SET" -lt 1 ] || [ "$KIWIX_PORT_SET" -gt 65535 ]; then
+        echo "port out of range: $KIWIX_PORT_SET" >&2; exit 1
+    fi
+    # Caught here rather than by whichever server loses the race to bind.
+    if [ "$KIWIX_PORT_SET" = "$PORT" ]; then
+        echo "the kiwix port cannot be the web port ($PORT)" >&2; exit 1
+    fi
+    _ksp=$(conf_get SHSE_TLS_PORT 2>/dev/null)
+    if [ -n "$_ksp" ] && [ "$_ksp" != "0" ] && [ "$KIWIX_PORT_SET" = "$_ksp" ]; then
+        echo "the kiwix port cannot be the shse https port ($_ksp)" >&2; exit 1
+    fi
+    conf_set KIWIX_PORT "$KIWIX_PORT_SET"
+    say "kiwix port" "$KIWIX_PORT_SET"
+    # Nothing else was asked for, so this is a settings change on an
+    # install that already exists: rewrite the config from what is
+    # stored and stop, rather than falling through to a full install.
+    if [ "$CHOSE" -eq 0 ]; then
+        BIND_ADDR=$(bind_list "$BIND") || exit 1
+        write_server_conf "$BIND_ADDR" "$PORT" "$(conf_get BASE_URL 2>/dev/null)" \
+                          "$DATA" "$HERE/zim" \
+            || { echo "could not write web/server_conf.js" >&2; exit 1; }
+        say "wrote" "web/server_conf.js"
+        echo
+        echo "The archives will be served on port $KIWIX_PORT_SET."
+        echo "Restart to pick it up:"
+        echo "  ./servers.sh restart"
+        exit 0
+    fi
+fi
 if [ -z "$BIND_SET$PORT_SET" ] && [ "$CHECK_FLAG" -eq 0 ] && [ -t 0 ]; then
     echo
     echo "Where should the web and MCP server listen?"
@@ -1190,7 +1331,31 @@ if [ -z "$BIND_SET$PORT_SET" ] && [ "$CHECK_FLAG" -eq 0 ] && [ -t 0 ]; then
         *[!0-9]*)      echo "not a port number: $ANS" >&2; exit 1 ;;
         *)             PORT=$ANS ;;
     esac
+    echo
+    echo "The ZIM archives are served by a second process, kiwix-serve,"
+    echo "on its own port. This server proxies it under /zim/, so readers"
+    echo "never address it directly and it binds localhost only -- but the"
+    echo "port still has to be free on this machine."
+    echo
+    printf "kiwix port [%s]: " "$KIWIX_PORT"
+    read -r ANS || ANS=""
+    case "$ANS" in
+        "")            ;;
+        *[!0-9]*)      echo "not a port number: $ANS" >&2; exit 1 ;;
+        *)             KIWIX_PORT=$ANS ;;
+    esac
+    if [ "$KIWIX_PORT" -lt 1 ] || [ "$KIWIX_PORT" -gt 65535 ]; then
+        echo "port out of range: $KIWIX_PORT" >&2; exit 1
+    fi
+    if [ "$KIWIX_PORT" = "$PORT" ]; then
+        echo "the kiwix port cannot be the web port ($PORT)" >&2; exit 1
+    fi
+    _psp=$(conf_get SHSE_TLS_PORT 2>/dev/null)
+    if [ -n "$_psp" ] && [ "$_psp" != "0" ] && [ "$KIWIX_PORT" = "$_psp" ]; then
+        echo "the kiwix port cannot be the shse https port ($_psp)" >&2; exit 1
+    fi
     conf_set BIND "$BIND"; conf_set PORT "$PORT"
+    conf_set KIWIX_PORT "$KIWIX_PORT"
 fi
 BIND_RESOLVED=$(bind_list "$BIND" 2>/dev/null) || BIND_RESOLVED=""
 if [ -z "$BIND_RESOLVED" ]; then
@@ -1200,6 +1365,8 @@ elif [ "$BIND_RESOLVED" = "$BIND" ]; then
 else
     say "listen on" "$BIND port $PORT -> $BIND_RESOLVED"
 fi
+
+say "archives on" "127.0.0.1 port $KIWIX_PORT (proxied at /zim/)"
 
 # ---- citation host --------------------------------------------------
 # Asked on every run, because it is the one setting no amount of looking
@@ -1434,16 +1601,26 @@ fi
 # scripted install takes --shse to get it.
 if [ -f "$WEB/apps/shse.js" ] && [ ! -f "$DATA/tls/shse.crt" ]; then
     _dosh=0
+    # Asked at most once, and never during a refresh. --news sets
+    # CHECK_FLAG, so this also covers the cron job; --shse is checked
+    # first, because that is a request rather than an offer.
+    _shse_no=$(conf_get SHSE_DECLINED 2>/dev/null)
     if [ "$SHSE_FLAG" -eq 1 ]; then
         _dosh=1
-    elif [ -t 0 ] && [ "$YES" -eq 0 ]; then
+    elif [ -t 0 ] && [ "$YES" -eq 0 ] && [ "$CHECK_FLAG" -eq 0 ] \
+         && [ "$_shse_no" != "1" ]; then
         echo
         echo "A personal search engine (SHSE) is installed alongside the corpus."
         echo "It indexes the pages you visit, through a browser extension, and"
         echo "answers them as its own MCP tools -- separate from the corpus."
         printf 'set it up now? [y/N] '
         read -r _a
-        case "$_a" in y|Y|yes|YES) _dosh=1 ;; esac
+        case "$_a" in
+            y|Y|yes|YES) _dosh=1 ;;
+            # A no is remembered, so a refresh does not ask again.
+            *) conf_set SHSE_DECLINED 1
+               say "shse" "left out; ./setup.sh --shse sets it up later" ;;
+        esac
     fi
     if [ "$_dosh" -eq 1 ]; then
         echo
@@ -1591,10 +1768,14 @@ if [ "$WANT_NEWS" -eq 1 ]; then
             echo "NOT ENOUGH SPACE in $DATA for the news table" >&2
             exit 1
         fi
-        say "downloading" "$NTAR ($(hum "${TSIZE:-0}"))"
-        fetch "$BASE/news/$NTAR" "$NDL/$NTAR" >/dev/null 2>&1 \
-          || { echo "news download failed" >&2; exit 1; }
-        verify "$NDL/$NTAR" "$BASE/news/$NTAR.sha256" || exit 1
+        if news_have "$NDL/$NTAR" "$TSIZE" "$BASE/news/$NTAR.sha256"; then
+            say "news table" "$NTAR already here from an earlier run"
+        else
+            say "downloading" "$NTAR ($(hum "${TSIZE:-0}"))"
+            fetch "$BASE/news/$NTAR" "$NDL/$NTAR" >/dev/null 2>&1 \
+              || { echo "news download failed" >&2; exit 1; }
+            verify "$NDL/$NTAR" "$BASE/news/$NTAR.sha256" || exit 1
+        fi
         rm -rf "$NDL/unpack"; mkdir -p "$NDL/unpack"
         case $NTAR in
             *.tar.zst) need_zstd || exit 1; NDECOMP=$ZSTD_DECOMP ;;
@@ -1610,8 +1791,32 @@ if [ "$WANT_NEWS" -eq 1 ]; then
         # by the running server, and the handle guard is built around a
         # directory appearing whole.
         rm -rf "$NEWSDIR.old"
+        if [ -e "$NEWSDIR.old" ]; then
+            echo >&2
+            echo "cannot clear $NEWSDIR.old, so the table here cannot be" >&2
+            echo "moved aside safely. Nothing has been changed." >&2
+            exit 1
+        fi
         [ -d "$NEWSDIR" ] && mv "$NEWSDIR" "$NEWSDIR.old"
-        mv "$NDL/unpack/news" "$NEWSDIR"
+        # `mv src dir` moves src INSIDE dir instead of failing, so the
+        # move above must have actually cleared the way -- otherwise the
+        # new table nests at news/news/ and everything looks installed
+        # while the server goes on reading the old one.
+        if [ -e "$NEWSDIR" ]; then
+            echo >&2
+            echo "could not move the news table aside: $NEWSDIR is still here." >&2
+            echo "The table that was working has been left in place." >&2
+            exit 1
+        fi
+        if ! mv "$NDL/unpack/news" "$NEWSDIR"; then
+            # The table that was working is in .old, and the line below
+            # deletes .old -- so put it back before failing.
+            [ -d "$NEWSDIR.old" ] && mv "$NEWSDIR.old" "$NEWSDIR"
+            echo >&2
+            echo "could not install the news table into $NEWSDIR;" >&2
+            echo "the table that was here has been left in place." >&2
+            exit 1
+        fi
         rm -rf "$NEWSDIR.old" "$NDL/unpack" "$NDL/$NTAR"
         say "news table" "installed ($(du -sh "$NEWSDIR" 2>/dev/null | cut -f1))"
     fi
@@ -1640,12 +1845,26 @@ if [ "$WANT_NEWS" -eq 1 ]; then
         if [ -n "$ZHAVE" ] && [ "$ZHAVE" = "$ZSIZE" ]; then
             say "news zim" "already current"
         else
-            say "downloading" "$NZIM_NAME ($(hum "${ZSIZE:-0}"))"
-            fetch "$BASE/news/$NZIM_NAME" "$NDL/$NZIM_NAME" >/dev/null 2>&1 \
-              || { echo "news zim download failed" >&2; exit 1; }
-            verify "$NDL/$NZIM_NAME" "$BASE/news/$NZIM_NAME.sha256" || exit 1
-            mv -f "$NDL/$NZIM_NAME" "$HERE/zim/wikipedia_en_news.zim"
-            say "news zim" "installed"
+            if news_have "$NDL/$NZIM_NAME" "$ZSIZE" "$BASE/news/$NZIM_NAME.sha256"; then
+                say "news zim" "already downloaded, reusing it"
+            else
+                say "downloading" "$NZIM_NAME ($(hum "${ZSIZE:-0}"))"
+                fetch "$BASE/news/$NZIM_NAME" "$NDL/$NZIM_NAME" >/dev/null 2>&1 \
+                  || { echo "news zim download failed" >&2; exit 1; }
+                verify "$NDL/$NZIM_NAME" "$BASE/news/$NZIM_NAME.sha256" || exit 1
+            fi
+            # zim/ may not exist yet: --archives counts as "archives are
+            # here" before any archive has arrived, so the news zim can be
+            # the first file to go in.
+            mkdir -p "$HERE/zim" 2>/dev/null
+            if mv -f "$NDL/$NZIM_NAME" "$HERE/zim/wikipedia_en_news.zim"; then
+                say "news zim" "installed"
+            else
+                echo >&2
+                echo "could not install the news zim into $HERE/zim." >&2
+                echo "Check that it is writable, or pass --no-news to skip it." >&2
+                exit 1
+            fi
             if [ -n "$HAVE_KIWIX_BIN" ] && [ -f "$HERE/zim/library.xml" ]; then
                 # Replace the entry rather than adding a second one: the
                 # file name stays the same while its contents change, and
@@ -1656,6 +1875,28 @@ if [ "$WANT_NEWS" -eq 1 ]; then
                 ( cd "$HERE/zim" && "$HAVE_KIWIX_BIN" library.xml add wikipedia_en_news.zim >/dev/null 2>&1 ) \
                   && say "library" "updated ($(grep -c "<book " "$HERE/zim/library.xml") books)" \
                   || say "library" "could not add the zim"
+            fi
+            # A running kiwix-serve holds the OLD file open and cannot pick
+            # up a replacement: measured on a live install, the library
+            # listed 228 books while the server served 227 and every news
+            # path 404'd for hours. Restart it when it is actually running
+            # -- a stale pid file must not start a server the operator
+            # stopped -- and then ask it for the book, because "library
+            # updated" was printed throughout that failure.
+            _kpid=$(cat "$HERE/zim/kiwix-serve.pid" 2>/dev/null | tr -dc 0-9)
+            if [ -n "$_kpid" ] && kill -0 "$_kpid" 2>/dev/null \
+               && [ -x "$HERE/tools/zim-serve.sh" ]; then
+                bash "$HERE/tools/zim-serve.sh" restart >/dev/null 2>&1
+                _kport=$(conf_get KIWIX_PORT 2>/dev/null | tr -dc 0-9)
+                _kport=${_kport:-8098}
+                sleep 2
+                _kcode=$(curl -sS -o /dev/null -w "%{http_code}" -m 15 \
+                         "http://127.0.0.1:$_kport/content/wikipedia_en_news/" 2>/dev/null)
+                case "$_kcode" in
+                    2*|3*) say "kiwix" "restarted on $_kport; the news archive answers" ;;
+                    *)     say "kiwix" "restarted on $_kport, but the news archive says ${_kcode:-nothing}"
+                           echo "  Citations into the news archive will not open until this is fixed." >&2 ;;
+                esac
             fi
         fi
     fi
@@ -1761,7 +2002,16 @@ if [ "$WANT_CORPUS" -eq 1 ] \
         for part in $PARTS; do
             n=$(fsize "$PDIR/$part"); HAVEP=$((HAVEP + ${n:-0}))
         done
-        if [ "$KEEP_PARTS" -eq 1 ]; then TRANSIENT=$((DLSUM - HAVEP))
+        # Room for the corpus AND the whole download, 2% spare? Then
+        # hold the parts until the unpack finishes: a failed transfer
+        # then costs one part instead of everything streamed so far.
+        # Chosen only when it fits as things stand, so it never triggers
+        # the "delete the corpus here to make room" path below.
+        if [ "$KEEP_PARTS" -eq 0 ] && [ "$STREAM_FORCED" -eq 0 ] \
+           && [ $((EXTRACTED + DLSUM - HAVEP + DLSUM / 50)) -le "$FREE" ]; then
+            KEEP_PARTS=2
+        fi
+        if [ "$KEEP_PARTS" -ne 0 ]; then TRANSIENT=$((DLSUM - HAVEP))
         else                             TRANSIENT=$((BIGGEST - HAVEP)); fi
         [ "$TRANSIENT" -lt 0 ] && TRANSIENT=0
         NEED=$((EXTRACTED + TRANSIENT))
@@ -1769,6 +2019,11 @@ if [ "$WANT_CORPUS" -eq 1 ] \
         [ "$HAVEP" -gt 0 ] && say "already fetched" "$(hum "$HAVEP") in $PDIR"
         say "extracts to" "$(hum "$EXTRACTED")"
         say "need / free" "$(hum "$NEED") / $(hum "$FREE")"
+        case "$KEEP_PARTS" in
+            2) say "parts" "kept until unpacked, then removed (room for both)" ;;
+            1) say "parts" "kept after the install too (--keep-parts)" ;;
+            *) say "parts" "unpacked and freed one at a time (saves $(hum $((DLSUM - BIGGEST))))" ;;
+        esac
         # Would it fit if the corpus already here were removed? Its own
         # bytes are the ones in the way, so this is the common case on a
         # disk sized for one corpus.
@@ -1866,10 +2121,19 @@ if [ "$WANT_CORPUS" -eq 1 ] \
         *) echo "unrecognised payload: $PARTS" >&2; exit 1 ;;
     esac
 
-    if [ "$KEEP_PARTS" -eq 1 ]; then
+    if [ "$KEEP_PARTS" -ne 0 ]; then
+        KN=$(echo "$PARTS" | wc -w | tr -d ' ')
+        KI=0
         for part in $PARTS; do
+            # Count every part, reused ones included, so the label names
+            # the part being fetched rather than how many fetches have
+            # happened -- "Downloading 1 of 26" while fetching part 4
+            # reads as a restart.
+            KI=$((KI + 1))
+            # Before the branch: every path below needs it, including the
+            # fresh-run path where no copy is on disk to ask about.
+            want=$(echo "$MF" | awk -v p="$part" '$1==p{print $2}')
             if [ -f "$PDIR/$part" ]; then
-                want=$(echo "$MF" | awk -v p="$part" '$1==p{print $2}')
                 got=$(fsize "$PDIR/$part")
                 if [ -n "$want" ] && [ -n "$got" ] && [ "$want" != "$got" ]; then
                     echo "  $part: have $got of $want bytes, refetching" >&2
@@ -1878,17 +2142,47 @@ if [ "$WANT_CORPUS" -eq 1 ] \
                     say "$part" "have"; continue
                 fi
             fi
-            KN=$(echo "$PARTS" | wc -w | tr -d ' '); KI=$((${KI:-0} + 1))
             progress_start "$PDIR/$part" "${want:-0}" "Downloading $KI of $KN"
-            fetch "$BASE/$CPATH/$part" "$PDIR/$part" "$want" || { progress_stop
-                echo "failed: $part" >&2; exit 1; }
+            _try=0
+            while ! fetch "$BASE/$CPATH/$part" "$PDIR/$part" "$want"; do
+                _try=$((_try + 1))
+                if [ "$_try" -ge 5 ]; then
+                    progress_stop
+                    echo "failed after 5 attempts: $part" >&2
+                    exit 1
+                fi
+                progress_stop
+                say "part" "$part failed -- retry $_try of 4 in $((_try * 10))s" >&2
+                sleep $((_try * 10))
+                progress_start "$PDIR/$part" "${want:-0}" "Retrying $part"
+            done
+            # The checksum of a 5 GB part takes ten or fifteen seconds.
+            # The progress loop has a state that says so; it used to be
+            # stopped just before the wait it was written for.
+            verify "$PDIR/$part" "$BASE/$CPATH/$part.sha256" || { progress_stop
+                exit 1; }
             progress_stop
-            verify "$PDIR/$part" "$BASE/$CPATH/$part.sha256" || exit 1
         done
-        echo "unpacking"
         ORDERED=""
         for part in $PARTS; do ORDERED="$ORDERED $PDIR/$part"; done
-        cat $ORDERED | $DECOMP | tar -xf - -C "$DATA"
+        unpack_start "$DATA" "${DLSUM:-0}" "${EXTRACTED:-0}"
+        # Checked, unlike before: a failed extraction here used to pass
+        # for a successful one.
+        if cat $ORDERED | $DECOMP | tar -xf - -C "$DATA"; then
+            unpack_stop
+            say "unpacked" "$(hum "${EXTRACTED:-0}")"
+            if [ "$KEEP_PARTS" -eq 2 ]; then
+                say "parts" "unpacked; freeing $(hum "${DLSUM:-0}")"
+                rm -f "$PDIR"/corpus.tar.*part-*
+            fi
+        else
+            unpack_stop
+            echo >&2
+            echo "unpack failed. The parts are kept in $PDIR, each one" >&2
+            echo "verified against its sha256, so a re-run fetches only what is" >&2
+            echo "missing -- it does not start the download again." >&2
+            exit 1
+        fi
     else
         FIFO="$DATA/.stream.$$"
         rm -f "$FIFO"; mkfifo "$FIFO" || { echo "cannot mkfifo" >&2; exit 1; }
@@ -1927,8 +2221,28 @@ if [ "$WANT_CORPUS" -eq 1 ] \
                 [ -n "$BG_PID" ] || return 0
                 wait "$BG_PID"; BG_PID=""
                 progress_stop
-                [ -f "$PDIR/.ok.$1" ] || { echo "  download failed: $1" >&2; return 1; }
-                rm -f "$PDIR/.ok.$1"
+                [ -f "$PDIR/.ok.$1" ] && { rm -f "$PDIR/.ok.$1"; return 0; }
+                # tar is blocked on the FIFO with nothing timing out, so
+                # a failed part costs time, not the parts already
+                # streamed. fetch resumes from the partial it kept.
+                _try=0
+                while [ "$_try" -lt 4 ]; do
+                    _try=$((_try + 1))
+                    say "part" "$1 failed -- retry $_try of 4 in $((_try * 10))s" >&2
+                    sleep $((_try * 10))
+                    pwant=$(echo "$MF" | awk -v p="$1" '$1==p{print $2}')
+                    rm -f "$PDIR/.ok.$1"
+                    ( exec >&2
+                      fetch "$BASE/$CPATH/$1" "$PDIR/$1" "$pwant" \
+                          && : > "$PDIR/.ok.$1" ) &
+                    BG_PID=$!
+                    progress_start "$PDIR/$1" "${pwant:-0}" "Retrying $1"
+                    wait "$BG_PID"; BG_PID=""
+                    progress_stop
+                    [ -f "$PDIR/.ok.$1" ] && { rm -f "$PDIR/.ok.$1"; return 0; }
+                done
+                echo "  download failed after 5 attempts: $1" >&2
+                return 1
             }
             part_check() {   # part_check <part> <index> <total>
                 pwant=$(echo "$MF" | awk -v p="$1" '$1==p{print $2}')
@@ -1966,12 +2280,21 @@ if [ "$WANT_CORPUS" -eq 1 ] \
         [ "$FAILED" -eq 0 ] || { { echo "corpus download failed."
       [ -s "${XLOG:-}" ] && { echo "the unpacker said:"
                               tail -4 "$XLOG" | sed 's/^/  /'; }
-      echo "Re-run to retry. The stream cannot rewind, so it restarts from the"
-      echo "first part; any part already downloaded and not yet streamed is"
-      echo "reused from $PDIR. Partly extracted files are left in $DATA and"
-      echo "are overwritten by the next run -- delete them to reclaim the space."
-      echo "With --keep-parts every downloaded part is kept instead, which"
-      echo "costs $(hum "${DLSUM:-0}") of disk but makes a retry cheap."; } >&2; exit 1; }
+      _kept=$(ls -1 "$PDIR"/corpus.tar.*part-* 2>/dev/null | wc -l | tr -d " ")
+      echo
+      echo "Each part is freed as it is streamed into tar, and the stream cannot"
+      echo "rewind, so a re-run starts again at part 1: the ${idx:-0} part(s) already"
+      echo "unpacked have to be fetched again. The $_kept part(s) still in"
+      echo "$PDIR are reused, and a partly downloaded one resumes"
+      echo "from where it stopped rather than starting over."
+      echo
+      echo "  ./setup.sh --corpus                 retry"
+      echo "  ./setup.sh --corpus --keep-parts    keep every part instead, costing"
+      echo "                                      $(hum "${DLSUM:-0}") of disk, so a later failure"
+      echo "                                      resumes rather than repeats"
+      echo
+      echo "Partly extracted files are left in $DATA and are overwritten by the"
+      echo "next run -- delete them to reclaim the space."; } >&2; exit 1; }
     fi
 
     [ -f "$DATA/corpus/corpus.tbl" ] || [ -f "$DATA/corpus.tbl" ] \
@@ -1985,6 +2308,11 @@ if [ "$WANT_CORPUS" -eq 1 ] \
         # globs can reach them.
         mv "$DATA"/corpus* "$DATA"/lips_* "$DATA"/SYS*.tbl \
            "$DATA/corpus/" 2>/dev/null
+        # stderr is suppressed because the glob also names $DATA/corpus
+        # itself, whose move cannot succeed -- which makes the exit status
+        # meaningless too. So check what landed.
+        [ -f "$DATA/corpus/corpus.tbl" ] \
+            || { echo "the corpus files did not land in $DATA/corpus" >&2; exit 1; }
     fi
     rm -rf "$PDIR"
     rm -f "${XLOG:-}"
@@ -2157,7 +2485,7 @@ if [ -n "$LIC_LINE" ]; then
     echo "  to that page. Some sources do not permit commercial use."
 fi
 
-echo "then open http://$CITE_HOST:$PORT/  (MCP at /apps/mcp.json)"
+echo "then open http://$CITE_HOST:$PORT/  (MCP at /apps/lips/mcp.json)"
 if [ "$SHSE_READY" -eq 1 ]; then
     echo
     echo "personal search engine (shse):"

@@ -62,6 +62,17 @@ module.exports = function (inv) {
     "the subject. lips_survey establishes what the corpus holds across " +
     "collections first.\n\n" +
 
+    "A FIRST PAGE IS NOT THE WHOLE ANSWER, AND IT USUALLY IS ENOUGH. " +
+    "lips_search and lips_news return a page: `found` is what you were " +
+    "given, `matched` is how many match in total, and `more` names the " +
+    "`skip` for the next page. When they differ, say which you are " +
+    "describing rather than implying you saw everything -- \"the 20 most " +
+    "recent of 48 items\" is accurate where \"the items\" is not. Page " +
+    "when the first page was relevant but short of what was asked, such " +
+    "as a week of news in 20-item pages. Do not page in the hope of a " +
+    "better match: the best-ranked documents are on page one, and a " +
+    "different query beats a deeper page.\n\n" +
+
     "STOP WHEN YOU HAVE ENOUGH. Two or three retrievals answer most " +
     "questions. If a second query returns documents you have already seen, " +
     "the corpus has given you what it has -- answer from it. If it is " +
@@ -74,15 +85,22 @@ module.exports = function (inv) {
     "CITE WHAT YOU RETRIEVED, WITH THE LINK YOU WERE GIVEN. Every result " +
     "carries a `url` field. Use it verbatim -- never build, guess, shorten " +
     "or tidy a link, and never cite a url for a document you did not " +
-    "retrieve in this conversation. There are no external links here: the " +
-    "url opens the stored text itself, so a reader can check a quotation " +
-    "character for character.\n\n" +
+    "retrieve in this conversation. A `url` here opens the stored text " +
+    "itself, so a reader can check a quotation character for character.\n\n" +
+
+    "AN EXTERNAL LINK IS NOT A CITATION. News items name the outlets that " +
+    "reported them, under `reported_by`, and an outlet's `external_url` " +
+    "needs the internet -- which is exactly what this corpus is for doing " +
+    "without. Cite the item's local `documents` instead, by their `citeAs`, " +
+    "and name the outlet in your sentence: \"AP reported ... [1]\" where [1] " +
+    "is the stored article. An answer whose links all lead off this machine " +
+    "is unusable offline, however well sourced it looks.\n\n" +
 
     "HOW TO CITE. Put a short marker where the claim is made and list the " +
     "sources at the end:\n" +
     "  The tourniquet should not be loosened periodically [1].\n" +
     "  [1] Tourniquet -- wikipedia_en -- " +
-    "http://host/apps/doc?id=wikipedia_en%3ATourniquet\n" +
+    "http://host/apps/lips/doc?id=wikipedia_en%3ATourniquet\n" +
     "Give the document title, the collection name, and the url exactly as " +
     "returned. One marker per document; reuse the same number when you " +
     "cite it again. If a claim rests on two documents, cite both -- [1][2] " +

@@ -104,10 +104,11 @@ mkdir -p "$RUN/web/apps" "$RUN/web/lib" "$RUN/web/html" "$RUN/web/logs" "$RUN/to
 # the answers it collects, so a shipped one would be someone else's.
 cp "$LIPS/web/server_conf.body.js" "$RUN/web/"
 cp "$LIPS/web/apps/"*.js       "$RUN/web/apps/"
-# Every lib, not tools.js by name: lib/db.js was added later and a
-# named copy silently shipped a runtime whose search 500s on "could not
-# resolve module id".
-cp "$LIPS/web/lib/"*.js        "$RUN/web/lib/"
+# -R, and not *.js: the server side is bundled into apps/lips.js now,
+# and what is left in lib/ is lib/lips/ -- the generated inventory and the
+# instructions the build also reads. A named copy once shipped a runtime
+# whose search 500s on "could not resolve module id", so copy the tree.
+cp -R "$LIPS/web/lib/." "$RUN/web/lib/"
 cp "$LIPS/web/html/index.html" "$RUN/web/html/"
 # SHSE's UI, when it is vendored here: css, js and theme images, plus the
 # public suffix list it reads so it need not fetch one. cp -a keeps

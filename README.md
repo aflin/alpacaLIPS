@@ -14,24 +14,60 @@ It is built with [rampart](https://rampart.dev) and its SQL engine, and
 it is sized to run on one machine: the published corpus is 166 GiB
 installed, and everything in it is publicly available material.
 
-This repository is the **build** side: the scripts that fetch the
-archives, extract them, load them into tables, merge those into one
-corpus, and index it. The result is a database, not a program.
-
-**If you only want to use it, you do not want this repository.** Take the
-runtime instead:
+## Quick start
 
 ```sh
-curl -fsSL https://rampart.dev/install-alpacalips.sh | sh
+curl -fsSL https://rampart.dev/install-alpacalips.sh | sh   # 3 MB, into ./alpacalips
+cd alpacalips
+./setup.sh                 # asks what to install, then downloads it
+./servers.sh start
 ```
 
-That fetches a 3 MB tarball into `./alpacalips`, checks it against its
-published checksum, asks what to install, and downloads it. It needs
-[rampart 0.7.5](https://rampart.dev/download.html) and installs it in the 
-same directory if rampart is not already installed. 
+`setup.sh` asks where to listen, which ports to use and which parts to
+install. The corpus is 130 GiB to download and 166 GiB on disk; it checks
+free space before starting. Re-run `./setup.sh` any time to update the
+data, and `./setup.sh --upgrade` for the program files alone.
 
-You may pass options through the pipe with `sh -s --`, for instance 
-`sh -s -- --dir /opt/alpacalips --corpus`, and `--help` lists them.
+| | |
+|---|---|
+| search UI | `http://localhost:8099/` |
+| MCP endpoint | `http://localhost:8099/apps/lips/mcp.json` — no credentials |
+| the archives | `http://localhost:8099/zim/` — kiwix, proxied through the same port |
+
+### Optionally, a personal search engine alongside it
+
+[SHSE](https://github.com/aflin/Self_Hosted_Search_Engine) is vendored in
+`web/`: a browser extension stores the pages you visit and this server
+indexes them, answering them as its own MCP tools. The two stay separate —
+`lips_*` answers what public sources say, `shse_*` answers what you have
+already read.
+
+```sh
+./setup.sh --shse          # or answer yes when setup offers it
+./servers.sh restart
+```
+
+| | |
+|---|---|
+| create the owner account | `https://localhost:8443/apps/shse/` — self-signed, so the browser asks once |
+| MCP endpoint | `http://localhost:8099/apps/shse/mcp.json` |
+| its header | `Authorization: Bearer <key>` |
+| the key | `rampart web/apps/shse.js listUsers` prints it |
+
+Its MCP endpoint is plain http on purpose: an MCP client checks the
+certificate against its runtime's CA store with no way to accept a
+self-signed one, while the browser extension requires https. Both are
+served, from one process.
+
+## This repository is the build side
+
+The scripts here fetch the archives, extract them, load them into tables,
+merge those into one corpus, and index it. The result is a database, not a
+program, so most readers want the runtime above instead. Options can be
+passed through the installer's pipe with `sh -s --`, for instance
+`sh -s -- --dir /opt/alpacalips --corpus`, and `--help` lists them. It needs
+[rampart 0.7.5](https://rampart.dev/download.html), which it installs in the
+same directory if rampart is not already there.
 
 What it costs, as `setup.sh` reports it:
 
@@ -48,10 +84,20 @@ reading the original, formatted page with links and images rather than just
 its text.  The archives take the same space they download, since a ZIM is
 already compressed.
 
-The corpus unpacks as it streams, so it needs about **176 GiB** free at
-peak: the database plus the couple of 5 GiB parts in flight. `setup.sh`
-checks free space before it starts. `--keep-parts` keeps every part
-instead, which needs 296 GiB and makes a retry cheap.
+`setup.sh` checks free space before it starts, and chooses from what it
+finds. With **296 GiB** free it keeps every part until the unpack
+finishes and removes them afterwards, so a dropped transfer costs one
+5 GiB part rather than the whole download. With less — down to about
+**176 GiB**, the database plus the parts in flight — it unpacks each part
+and frees it as it goes, which installs on a disk barely bigger than the
+corpus but cannot rewind: a failure there means fetching the already
+unpacked parts again. `--stream-parts` forces that mode, and
+`--keep-parts` additionally keeps the parts after the install, for a
+repeated one.
+
+A failed part is retried five times with widening delays before the run
+gives up, and a partly downloaded part resumes from where it stopped, so
+a brief network drop costs seconds.
 
 The download is larger than the installed size would suggest, and that is
 the right way round: the stored text is compressed in the database, so it
@@ -296,8 +342,10 @@ daemon goes through launchd and the environment does not survive the
 trip. The database it serves is `build/corpus` and `build/news` — the same
 layout the runtime installs, so the build tree serves itself.
 
-`web/` is shared verbatim with the runtime distribution: `apps/search.js`
-(the web UI), `apps/mcp.js` (the MCP endpoint), `apps/doc.js` (documents
+`web/` is shared verbatim with the runtime distribution. `apps/lips.js` is
+the only app: it mounts `lib/mcp.js` (the MCP endpoint at
+`/apps/lips/mcp.json`), `lib/search.js` (the search endpoint the UI calls)
+and `lib/doc.js` (documents
 and redirects into the archives), `lib/tools.js` (the tools themselves),
 `lib/db.js` (handles that notice when a database is replaced under them),
 `lib/mcp-instructions.js` (what an MCP client is told at `initialize`) and
@@ -345,10 +393,14 @@ and covers `127.0.0.1` plus the host's own addresses — a browser ignores
 CN and matches the SAN, and a certificate naming only loopback is rejected
 for the address you actually type.
 
-Nothing collides. SHSE exports an object of endpoints, so it answers under
-`/apps/shse/` — which is where its own client JavaScript already looks —
-while each of our apps exports a function and answers at
-`/apps/<name>.json`. Its stylesheets, scripts and images fill `html/css`,
+Nothing collides, and the two now share one convention. An app that
+exports an object of endpoints answers under a directory — `/apps/shse/`
+for SHSE, which is where its own client JavaScript already looks, and
+`/apps/lips/mcp.json` for ours, via `apps/lips.js`. A further MCP script is
+therefore one file exporting `{ "mcp.json": handler }`, answering at
+`/apps/<its name>/mcp.json` with no routing to change. The handlers
+themselves live in `lib/`, since anything in `apps/` answers a URL by
+virtue of being there. Its stylesheets, scripts and images fill `html/css`,
 `html/js` and `html/images`, which the corpus UI does not use. Its
 databases are created in the data directory beside `corpus/`, one per
 user, so one box can serve several people's private reading alongside the

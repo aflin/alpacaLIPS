@@ -325,5 +325,5 @@ if [ -f "$ROOT/build.sh" ]; then
 else
     echo "  ./setup.sh --archives       download the archives (530G) into zim/"
 fi
-echo "  tools/zim-serve.sh start     serve them on 8098"
+echo "  tools/zim-serve.sh start     serve them (port 8098, or --kiwix-port)"
 echo "  tools/zim-serve.sh books     write zim/books.json for source links"

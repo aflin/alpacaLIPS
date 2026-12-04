@@ -520,7 +520,7 @@ stage_merge() {
     # hardcoded one claimed 171 archives and never mentioned Gutenberg or
     # Wikibooks, so two collections were invisible to every model.
     run rampart "$LIPS/tools/make-instructions.js" --db "$DB" \
-        || say "note" "could not write web/lib/corpus-inventory.js"
+        || say "note" "could not write web/lib/lips/corpus-inventory.js"
 }
 
 # ------------------------------------------------------------------ index

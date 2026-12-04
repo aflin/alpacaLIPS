@@ -10,13 +10,13 @@
 # recorded in alpacalips.conf. "-H all" listens on every interface.
 #
 # Two processes serve this thing:
-#   rampart (8099)  the web UI, the MCP endpoint, /apps/doc, and the
+#   rampart (8099)  the web UI, the MCP endpoint, /apps/lips/doc, and the
 #                   reverse proxy that puts kiwix on the same port
 #   kiwix-serve     the ZIM archives, bound to localhost only; it is
 #                   reached through the rampart proxy at /zim/ and
 #                   /content/, so it needs no public port of its own
 #
-# Order matters on start only for tidiness, not correctness: apps/doc.js
+# Order matters on start only for tidiness, not correctness: lib/doc.js
 # probes kiwix per request, so starting kiwix later is picked up within
 # ~15 seconds with no restart.
 #
@@ -219,6 +219,15 @@ start_rampart() {
         return 1
     fi
 }
+# The configured kiwix port. zim-serve.sh reads ZIM_PORT, so exporting
+# it keeps the server it starts and the proxy that points at it in step.
+kiwix_port() {
+    local v
+    v=${ZIM_PORT:-$(conf_get KIWIX_PORT 2>/dev/null)}
+    case "$v" in ""|*[!0-9]*) v=8098 ;; esac
+    echo "$v"
+}
+
 start_kiwix() {
     [ -x "$HERE/tools/zim-serve.sh" ] || { say "kiwix" "tools/zim-serve.sh missing"; return 0; }
     n=$(ls -1 "$HERE/zim"/*.zim 2>/dev/null | wc -l | tr -d " ")
@@ -226,7 +235,7 @@ start_kiwix() {
         say "kiwix" "no archives in zim/ -- skipped (run ./setup.sh --archives)"
         return 0
     fi
-    bash "$HERE/tools/zim-serve.sh" start 2>&1 | sed 's/^/    /'
+    ZIM_PORT=$(kiwix_port) bash "$HERE/tools/zim-serve.sh" start 2>&1 | sed 's/^/    /'
 }
 
 case "$CMD" in
@@ -236,7 +245,7 @@ start)
     ;;
 stop)
     if [ "$WITH_KIWIX" -eq 1 ] && [ -x "$HERE/tools/zim-serve.sh" ]; then
-        bash "$HERE/tools/zim-serve.sh" stop 2>&1 | sed 's/^/    /'
+        ZIM_PORT=$(kiwix_port) bash "$HERE/tools/zim-serve.sh" stop 2>&1 | sed 's/^/    /'
     fi
     if rampart_pids >/dev/null; then
         say "rampart" "running (pid $(rampart_pids | tr '\n' ' '))"
@@ -312,8 +321,8 @@ status)
     P=$(listen_port)
     PA=$(probe_addr "$(listen_bind)")
     echo "  endpoints (port $P; a 200 may be another instance):"
-    for u in "http://$PA:$P/" "http://$PA:$P/apps/mcp.json" \
-             "http://$PA:$P/zim/viewer" "http://127.0.0.1:8098/viewer"; do
+    for u in "http://$PA:$P/" "http://$PA:$P/apps/lips/mcp.json" \
+             "http://$PA:$P/zim/viewer" "http://127.0.0.1:$(kiwix_port)/viewer"; do
         code=$(curl -s -o /dev/null -m 10 -w "%{http_code}" "$u" 2>/dev/null || echo "---")
         printf "  %-44s %s\n" "${u#http://}" "$code"
     done

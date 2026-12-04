@@ -58,7 +58,18 @@ write_server_conf() {
         echo "var confShseKey  = \"$sk\";"
         echo "var confShseCert = \"$sc\";"
         echo "var confZimBase = \"\";        /* set only if kiwix is on another host */"
-        echo "var confKiwix   = \"\";        /* local kiwix-serve; \"\" = 127.0.0.1:8098 */"
+        # One value for every reader: lib/doc.js, lib/search.js and the
+        # proxy map in server_conf.body.js all take the kiwix location from
+        # confKiwix. The setting stored is a port, because that is what
+        # anyone changing it knows; the URL is built here.
+        local kp
+        kp=$(conf_get KIWIX_PORT 2>/dev/null)
+        case "$kp" in
+            ""|*[!0-9]*)
+                echo "var confKiwix   = \"\";        /* local kiwix-serve; \"\" = 127.0.0.1:8098 */" ;;
+            *)
+                echo "var confKiwix   = \"http://127.0.0.1:$kp\";   /* kiwix-serve */" ;;
+        esac
         echo
         cat "$body"
     } > "$out.tmp" || { rm -f "$out.tmp"; return 1; }

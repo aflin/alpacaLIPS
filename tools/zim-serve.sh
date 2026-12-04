@@ -29,7 +29,17 @@ ZIMSRC="${KIWIX:-$ZIMDIR}"
 LIB="$ZIMDIR/library.xml"
 PIDF="$ZIMDIR/kiwix-serve.pid"
 LOG="$ROOT/web/logs/kiwix-serve.log"
-PORT="${ZIM_PORT:-8098}"
+# An explicit ZIM_PORT wins; then the stored KIWIX_PORT; then kiwix's
+# own default. Read HERE rather than relying on servers.sh to export it:
+# this script is run directly, by people and by setup.sh's news install,
+# and a restart on the wrong port leaves the archives unreachable through
+# the proxy while every status line claims it is running.
+PORT="${ZIM_PORT:-}"
+if [ -z "$PORT" ] && [ -r "$ROOT/alpacalips.conf" ]; then
+    PORT=$(grep "^KIWIX_PORT=" "$ROOT/alpacalips.conf" 2>/dev/null |
+           tail -1 | cut -d= -f2 | tr -dc 0-9)
+fi
+PORT="${PORT:-8098}"
 
 find_bin() {    # apt-installed, or dropped into zim/bin for a no-sudo setup
     for c in kiwix-serve "$ZIMDIR/bin/kiwix-serve"; do

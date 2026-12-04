@@ -21,7 +21,7 @@ rampart.globalize(rampart.utils);
    serving: any OpenAI-shaped chat endpoint and any alpacaLIPS server.
    The defaults are the ones the published results were measured with. */
 var LLM   = process.env.LIPS_LLM   || "http://127.0.0.1:8888/v1/chat/completions";
-var MCP   = process.env.LIPS_MCP   || "http://localhost:8099/apps/mcp";
+var MCP   = process.env.LIPS_MCP   || "http://localhost:8099/apps/lips/mcp.json";
 var MODEL = process.env.LIPS_MODEL || "unsloth/Qwen3.8-Flash-Next-GGUF";
 var HERE  = process.scriptPath || ".";
 var MAXTOOLCALLS = 10;

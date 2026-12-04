@@ -1,4 +1,4 @@
-/* Generate web/lib/corpus-inventory.js from what the corpus actually holds.
+/* Generate web/lib/lips/corpus-inventory.js from what the corpus actually holds.
  *
  *   rampart tools/make-instructions.js [--db DIR] [--out FILE]
  *
@@ -26,7 +26,7 @@ for (var i = 2; i < process.argv.length; i++) {
 }
 var HERE = (process.scriptPath || ".").replace(/[\/]tools[\/]?$/, "");
 if (!DB)  DB  = HERE + "/build/corpus";
-if (!OUT) OUT = HERE + "/web/lib/corpus-inventory.js";
+if (!OUT) OUT = HERE + "/web/lib/lips/corpus-inventory.js";
 
 /* How each collection should read to someone deciding where to look.
    A name not listed here is passed through as it is stored, so a new
