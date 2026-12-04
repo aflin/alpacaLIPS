@@ -53,6 +53,7 @@ already read.
 | MCP endpoint | `http://localhost:8099/apps/shse/mcp.json` |
 | its header | `Authorization: Bearer <key>` |
 | the key | `rampart web/apps/shse.js listUsers` prints it |
+| the extension | [Chrome](https://chromewebstore.google.com/detail/self-hosted-search-engine/djekcahnfnhijkpnhfcmcgldbkoiagjd) · [Firefox](https://addons.mozilla.org/en-US/firefox/addon/self-hosted-search-engine/) |
 
 Its MCP endpoint is plain http on purpose: an MCP client checks the
 certificate against its runtime's CA store with no way to accept a
@@ -405,6 +406,12 @@ virtue of being there. Its stylesheets, scripts and images fill `html/css`,
 databases are created in the data directory beside `corpus/`, one per
 user, so one box can serve several people's private reading alongside the
 single shared corpus.
+
+The extension is what feeds it: install it from the
+[Chrome Web Store](https://chromewebstore.google.com/detail/self-hosted-search-engine/djekcahnfnhijkpnhfcmcgldbkoiagjd)
+or [addons.mozilla.org](https://addons.mozilla.org/en-US/firefox/addon/self-hosted-search-engine/),
+then point it at the https port above and give it the key `listUsers`
+prints. Nothing reaches the index until the extension is on.
 
 One network habit to know about: SHSE refreshes `public_suffix_list.dat`
 when its copy is over thirty days old. A copy ships in `web/`, so an
