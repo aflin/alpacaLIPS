@@ -229,8 +229,16 @@ function fillCounts(j) {
         ? '<a class="browse" href="/zim/">' + num(j.archives) + " archives</a>"
         : num(j.archives) + " archives")
     : "";
-  el.innerHTML = num(j.corpus) + " documents" + arch +
-                 (j.newsItems ? " &middot; " + num(j.newsItems) + " news items" : "");
+  /* The news count links into the news archive, which kiwix serves on the
+     same port as everything else under /content/ -- so it follows the
+     archive link's rule exactly: text when kiwix is not answering. */
+  var news = j.newsItems
+    ? " &middot; " + (j.kiwix
+        ? '<a class="browse" href="/content/wikipedia_en_news/index.html">' +
+          num(j.newsItems) + " news items</a>"
+        : num(j.newsItems) + " news items")
+    : "";
+  el.innerHTML = num(j.corpus) + " documents" + arch + news;
 }
 
 function render(j) {

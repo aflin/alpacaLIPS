@@ -253,14 +253,30 @@ stop)
         # Ask it to stop first: that is also what unloads the launchd job
         # on macOS, where the label carries the port, so it must be run
         # with the same port and address as start.
-        ( cd "$WEB" && "$RAMPART" server_conf.js stop >/dev/null 2>&1 )
-        stop_wait 5
+        # Keep the answer: rampart stops a server by reading server.pid
+        # and signalling it, so with no usable pid file the request does
+        # nothing at all -- and discarding its output made that look like a
+        # slow shutdown for as long as the file was missing.
+        stopsaid=$( cd "$WEB" && "$RAMPART" server_conf.js stop 2>&1 )
+        case "$stopsaid" in
+            *"not running"*|*"pid file is invalid"*|*"could not read"*)
+                say "" "rampart has no usable $WEB/server.pid, so its own stop"
+                say "" "could not act; signalling the process we found instead"
+                stopped_itself=0 ;;
+            *)
+                # Its own escalation is TERM, 5s, SIGKILL, 2s. Waiting much
+                # past that proves nothing.
+                stop_wait 8
+                stopped_itself=1 ;;
+        esac
         # Signal exactly the pids that were identified, read once: a
         # second call could return a different set, and the gap between
         # deciding and killing is where a recycled pid gets hurt.
         left=$(rampart_pids | tr '\n' ' ')
         if [ -n "${left// /}" ]; then
-            say "" "did not stop on request; sending TERM to $left"
+            [ "$stopped_itself" -eq 1 ] \
+                && say "" "still running after rampart's own stop; sending TERM to $left" \
+                || say "" "sending TERM to $left"
             kill $left 2>/dev/null
             stop_wait 8
         fi

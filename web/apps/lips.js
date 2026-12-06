@@ -780,7 +780,7 @@ function schemas() {
                     "entries about foreign words -- which looks like coverage " +
                     "but is not." },
             source: { type: "string",
-                description: "Restrict to one collection. " + "Valid values, with document counts: stackoverflow (24.1M), wiktionary_en (9.1M), wikipedia_en (7.3M), stackexchange (6.4M, 157 Q&A sites), wikisource_en (700K), ifixit (103K, repair guides), wikiquote_en (74K), wikipedia_en_medicine (73K), wikiversity_en (54K), wikivoyage_en (35K), zimgit (107, offline reference PDFs). " +
+                description: "Restrict to one collection. Omitted: every collection. " + "Valid values, with document counts: stackoverflow (24.1M), wiktionary_en (9.1M), wikipedia_en (7.3M), stackexchange (6.4M, 157 Q&A sites), wikisource_en (700K), ifixit (103K, repair guides), wikiquote_en (74K), wikipedia_en_medicine (73K), wikiversity_en (54K), wikivoyage_en (35K), zimgit (107, offline reference PDFs). " +
                     "Omit to search everything, which is usually right -- but " +
                     "restrict when the question belongs to one collection: a " +
                     "word's meaning or etymology to wiktionary_en, a repair " +
@@ -788,7 +788,8 @@ function schemas() {
                     "stackoverflow." },
             tier: { type: "string",
                 enum: ["primary", "secondary", "discussion"],
-                description: "Restrict to a reliability tier instead of a " +
+                description: "Omitted: every tier. Restrict to a reliability " +
+                    "tier instead of a " +
                     "single collection. primary = the thing itself in its " +
                     "own words (works, manuals, sourced quotations, repair " +
                     "procedures). secondary = edited description or " +
@@ -839,7 +840,7 @@ function schemas() {
         parameters: { type: "object", properties: {
             subject: { type: "string", description: "The subject to survey." + " Search terms must be ENGLISH -- every collection is an English edition. Translate from the conversation's language and answer the user in theirs." },
             source: { type: "string",
-                description: "Restrict to one collection. " + "Valid values, with document counts: stackoverflow (24.1M), wiktionary_en (9.1M), wikipedia_en (7.3M), stackexchange (6.4M, 157 Q&A sites), wikisource_en (700K), ifixit (103K, repair guides), wikiquote_en (74K), wikipedia_en_medicine (73K), wikiversity_en (54K), wikivoyage_en (35K), zimgit (107, offline reference PDFs). " },
+                description: "Restrict to one collection. Omitted: every collection. " + "Valid values, with document counts: stackoverflow (24.1M), wiktionary_en (9.1M), wikipedia_en (7.3M), stackexchange (6.4M, 157 Q&A sites), wikisource_en (700K), ifixit (103K, repair guides), wikiquote_en (74K), wikipedia_en_medicine (73K), wikiversity_en (54K), wikivoyage_en (35K), zimgit (107, offline reference PDFs). " },
             examples: { type: "integer",
                 description: "Example documents to name per collection, " +
                     "1-10. Default 3." }
@@ -861,7 +862,7 @@ function schemas() {
                 description: "2-6 short keyword queries covering different " +
                     "facets of the goal." },
             source: { type: "string",
-                description: "Restrict to one collection. " + "Valid values, with document counts: stackoverflow (24.1M), wiktionary_en (9.1M), wikipedia_en (7.3M), stackexchange (6.4M, 157 Q&A sites), wikisource_en (700K), ifixit (103K, repair guides), wikiquote_en (74K), wikipedia_en_medicine (73K), wikiversity_en (54K), wikivoyage_en (35K), zimgit (107, offline reference PDFs). " },
+                description: "Restrict to one collection. Omitted: every collection. " + "Valid values, with document counts: stackoverflow (24.1M), wiktionary_en (9.1M), wikipedia_en (7.3M), stackexchange (6.4M, 157 Q&A sites), wikisource_en (700K), ifixit (103K, repair guides), wikiquote_en (74K), wikipedia_en_medicine (73K), wikiversity_en (54K), wikivoyage_en (35K), zimgit (107, offline reference PDFs). " },
             limit: { type: "integer",
                 description: "Documents to return after merging, 5-40. Default 15." }
         }, required: ["goal", "queries"] } } },
@@ -938,19 +939,34 @@ function schemas() {
                 description: "Words to match in the news items. Omit it to " +
                     "list a date range in order, newest first." },
             since: { type: "string",
-                description: "Earliest date to include, YYYY-MM-DD." },
+                description: "Earliest date to include, YYYY-MM-DD. " +
+                    "Omitted: the start of the covered window." },
             until: { type: "string",
-                description: "Latest date to include, YYYY-MM-DD." },
+                description: "Latest date to include, YYYY-MM-DD. " +
+                    "Omitted: the newest item." },
             section: { type: "string", enum: NEWS_SECTIONS,
-                description: "Restrict to one section of the news." },
+                description: "Restrict to one section of the news. " +
+                    "Omitted: every section." },
             n: { type: "integer",
-                description: "Maximum items to return. Default 20, max 100." },
+                description: "Maximum items to return. Default 10, max 100. " +
+                    "Twenty full items are about 42000 characters, which a " +
+                    "client that caps tool results will cut; ten survives, and " +
+                    "`brief` fits far more." },
+            brief: { type: "boolean",
+                description: "Return each item as date, section, topic, text, " +
+                    "`citeAs` and outlet names only, dropping `documents` and " +
+                    "the outlet links. About 600 characters an item instead of " +
+                    "2000, so roughly 26 items fit in a 16000-character tool " +
+                    "result where 7 did. DEFAULTS TO TRUE when `since` or " +
+                    "`until` is given, since that is a request to summarise a " +
+                    "period; pass false there to get each item's articles " +
+                    "anyway." },
             skip: { type: "integer",
                 description: "Skip this many matching items before returning " +
                     "any. Default 0. The reply's `matched` is how many items " +
-                    "match, and `more` gives the next skip. A week typically " +
-                    "holds more than 20 items, so a plain listing of one is " +
-                    "usually a first page rather than the whole week." }
+                    "match, and `more` gives the next skip. A week holds over a " +
+                    "hundred items against a default of 10, so a listing of " +
+                    "one is a first page, not the week." }
         } } } },
 
     { type: "function", function: {
@@ -981,16 +997,23 @@ function newsDescription() {
          "the page written for that event where there is one, background " +
          "articles otherwise -- and are what a reader with no internet can " +
          "open; `sources` are the outlets that reported it, which need a " +
-         "connection. CITE `source_page` for the item itself: it is the " +
-         "stored current-events page that CONTAINS this item, anchored to " +
-         "its section, and it is the one citation that always holds. Each " +
+         "connection. CITE THE ITEM'S `citeAs`, ALWAYS: it is the stored " +
+         "current-events page that contains this item, anchored to its " +
+         "section, and it is the only citation for an item's own claim. " +
+         "`documents` are WHAT TO READ NEXT, not citations -- they carry no " +
+         "citeAs for that reason, and citing one you have not retrieved " +
+         "breaks the rule you were given at the start. To cite an article, " +
+         "retrieve it with lips_retrieve first and use the citeAs it returns. " +
+         "`source_page_id` fetches the item's page as text. Each " +
          "`documents` entry says what it is good for. \"this event\" is a " +
          "page that exists because of this event -- cite it freely. " +
          "\"this topic, current\" is the ongoing-story article as Wikipedia " +
          "has it now: cite it for the situation, not for this item's own " +
          "claim, which it may not mention. \"background\" is CONTEXT ONLY -- " +
          "the subject article as it stood when the corpus was built, so it " +
-         "may predate the event and must not be cited for it. Never cite the " +
+         "may predate the event and must not be cited for it -- at most two " +
+         "are offered, and lips_search on the item's words finds better " +
+         "context than they do. Never cite the " +
          "outlet: copy a `citeAs` and name the outlet in your sentence " +
          "instead. An " +
          "`external_url` under `reported_by` is an internet address -- it " +
@@ -1047,7 +1070,7 @@ function dispatch_(sql, name, args) {
         if (sect && NEWS_SECTIONS.indexOf(sect) === -1)
             return { error: "no section named \"" + sect + "\"",
                      validSections: NEWS_SECTIONS };
-        var nn = clamp(args.n, 1, 100, 20);
+        var nn = clamp(args.n, 1, 100, 10);
         var nskip = clamp(args.skip, 0, 4000, 0);
         var nres = newsRows(ns, nq, since, until, sect, nn, nskip);
         var hits = nres.rows;
@@ -1084,15 +1107,22 @@ function dispatch_(sql, name, args) {
                             bytes: inNews[t].bytes,
                             written_for: "this topic, current" });
             });
+            /* Two background articles, not four: they are context, the
+               model must not cite them for the event, and the other two
+               cost about 700 bytes an item to say nothing it will use. */
+            var nbg = 0;
             links.forEach(function (t) {
-                if (docs.length >= 4 || inNews[t]) return;
+                if (docs.length >= 4 || nbg >= 2 || inNews[t]) return;
                 var c = null;
                 sql.exec("select Title, Nbytes from corpus where Source = ? and SrcPath = ?;",
                          ["wikipedia_en", t], { maxRows: 1 }, function (r) {
                     c = { title: String(r.Title), bytes: Number(r.Nbytes) };
                 });
-                if (c) docs.push({ id: makeId("wikipedia_en", t), title: c.title,
-                                   bytes: c.bytes, written_for: "background" });
+                if (c) {
+                    docs.push({ id: makeId("wikipedia_en", t), title: c.title,
+                                bytes: c.bytes, written_for: "background" });
+                    nbg++;
+                }
             });
             if (docs.length) h.documents = docs;
             delete h.links;
@@ -1785,6 +1815,56 @@ function dispatch(sql, name, args, base) {
         out.cite = CITE_DIRECTIVE;
     /* lips_sources listed names and counts, which told the model nothing
        about what to pick. */
+    /* The item's own citation, promoted to where it is read: addUrls
+       decorates anything carrying an id, so source_page is built nested
+       and flattened here once it has its citeAs. Rebuilt rather than
+       amended -- key order is the order a model meets the fields in, and
+       the citation belongs beside the text it supports. */
+    if (name === "lips_news" && out && Array.isArray(out.results)) {
+        /* Brief follows the question: a date range is a request to
+           summarise a period, where many terse items beat a few verbose
+           ones, while a bare or keyword call usually wants an item's
+           articles. An explicit brief still wins either way. */
+        var brief;
+        if (args && typeof args.brief !== "undefined") brief = !!args.brief;
+        else brief = !!(args && (args.since || args.until));
+        out.results = out.results.map(function (r) {
+            var sp = r.source_page || {};
+            var o = { date: r.date, section: r.section };
+            if (r.topic) o.topic = r.topic;
+            o.text = r.text;
+            if (sp.citeAs) o.citeAs = sp.citeAs;
+            if (brief) {
+                /* Outlet NAMES only: attribution in prose is what they are
+                   for, and an external_url is never a citation anyway. */
+                var outlets = (r.reported_by || []).map(function (x) {
+                    return x.outlet;
+                }).filter(function (x) { return x && x.length; });
+                if (outlets.length) o.outlets = outlets;
+                return o;
+            }
+            if (sp.id) o.source_page_id = sp.id;
+            if (r.documents) {
+                /* No citeAs on a listed article: the item's own citation is
+                   the one to use, and a document becomes citable when it
+                   has been retrieved, which is when lips_retrieve gives it
+                   a citeAs of its own. Leaving one here was an invitation
+                   that no wording could outweigh. */
+                o.documents = r.documents.map(function (d) {
+                    var c = {};
+                    Object.keys(d).forEach(function (k) {
+                        if (k !== "citeAs") c[k] = d[k];
+                    });
+                    return c;
+                });
+            }
+            if (r.reported_by) o.reported_by = r.reported_by;
+            return o;
+        });
+        if (brief)
+            out.brief = "documents and outlet links omitted; ask again " +
+                        "without brief for an item's own articles";
+    }
     if (out && Array.isArray(out.collections))
         out.collections.forEach(function (c) {
             if (c && c.name && COLLECTIONS[c.name]) {
